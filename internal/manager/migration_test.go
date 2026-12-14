@@ -22,6 +22,14 @@ func legacyEnv(t *testing.T, settings map[string]string) {
 }
 
 func TestLegacyEffectiveSettings(t *testing.T) {
+	legacyEnv(t, nil)
+	if LegacyConfigured() {
+		t.Fatal("clean install should not require migration")
+	}
+	t.Setenv("ENABLE_TAILSCALE", "TRUE")
+	if _, _, err := Legacy(); !LegacyConfigured() || err == nil {
+		t.Fatal("invalid legacy enable flag should not result in an empty migration")
+	}
 	legacyEnv(t, map[string]string{
 		"ENABLE_TAILSCALE": "true", "ENABLE_CLOUDFLARE": "true",
 		"TAILSCALE_AUTH_KEY": "synthetic-key", "TAILSCALE_HOSTNAME": "legacy",

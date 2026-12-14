@@ -9,7 +9,7 @@ services:
       agent:
         condition: service_started
   agent:
-    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-dev}-agent
+    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-latest}-agent
     build:
       context: .
       target: agent

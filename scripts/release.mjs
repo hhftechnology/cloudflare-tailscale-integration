@@ -1,5 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  writeFileSync,
+  appendFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,6 +63,78 @@ function command(file, ...args) {
     maxBuffer: 32 * 1024 * 1024,
   }).trim();
 }
+
+export function promote({ repo, head, source, tag, dir }, run) {
+  if (!sha.test(source) || !semver.test(tag)) throw Error("Invalid candidate");
+  const tree = run(
+    "gh",
+    "api",
+    "repos/" + repo + "/git/commits/" + source,
+    "--jq",
+    ".tree.sha",
+  );
+  if (tree !== run("git", "rev-parse", head + "^{tree}"))
+    throw Error("Merged files differ from the dev build");
+  const id = run(
+    "gh",
+    "run",
+    "list",
+    "--workflow",
+    "main.yml",
+    "--branch",
+    "dev",
+    "--commit",
+    source,
+    "--status",
+    "success",
+    "--json",
+    "databaseId,event",
+    "--jq",
+    '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId',
+  );
+  if (!/^\d+$/.test(id))
+    throw Error("Wait for the dev image build to pass, then rerun this job");
+  run("gh", "run", "download", id, "--pattern", "digest-*", "--dir", dir);
+  const targets = [];
+  for (const component of ["agent", "worker", "manager"]) {
+    const data = readFileSync(
+      join(dir, "digest-" + component, component + ".digest"),
+      "utf8",
+    );
+    const [name, digest] = data.trim().split(" ");
+    if (name !== component || !/^sha256:[a-f0-9]{64}$/.test(digest))
+      throw Error("Invalid image digest for " + component);
+    const suffix = component === "manager" ? "" : "-" + component;
+    for (const image of [repo, "ghcr.io/" + repo]) {
+      const ref = image + "@" + digest;
+      run("docker", "buildx", "imagetools", "inspect", ref);
+      targets.push({ image, ref, suffix, digest });
+    }
+  }
+  // Keep the last shell-based image reachable on both registries before
+  // replacing latest. The digest was identical on Docker Hub and GHCR.
+  if (tag === "v0.1.0") {
+    const legacy =
+      "sha256:e2499c54b55bde48c0b4ec87af9c7da64bb5ee33aa80f8d55e6ce91f378ac1cb";
+    for (const image of [repo, "ghcr.io/" + repo]) {
+      retag(image + ":legacy", image + "@" + legacy, legacy);
+    }
+  }
+  // Preserve multi-architecture indexes, provenance and SBOMs. Move the
+  // manager last so the matching agent and worker already exist.
+  for (const alias of [tag, "stable", "latest"]) {
+    for (const { image, ref, suffix, digest } of targets) {
+      retag(image + ":" + alias + suffix, ref, digest);
+    }
+  }
+  function retag(target, ref, digest) {
+    run("docker", "buildx", "imagetools", "create", "-t", target, ref);
+    const info = run("docker", "buildx", "imagetools", "inspect", target);
+    if (info.match(/^Digest:\s+(sha256:[a-f0-9]{64})$/m)?.[1] !== digest)
+      throw Error("Unexpected index for " + target);
+  }
+}
+
 export function release(env = process.env, run = command) {
   const { GITHUB_REPOSITORY: repo, GITHUB_SHA: head, BEFORE_SHA: before } = env;
   if (env.GITHUB_EVENT_NAME !== "push" || env.GITHUB_REF !== "refs/heads/main")
@@ -94,6 +171,15 @@ export function release(env = process.env, run = command) {
     return "Skipped unrelated main push";
 
   const releases = list("releases?per_page=100");
+  const source =
+    pulls.find(
+      (p) =>
+        p.merged_at &&
+        p.merge_commit_sha === head &&
+        p.base?.ref === "main" &&
+        p.head?.ref === "dev" &&
+        p.head.repo?.full_name === repo,
+    )?.head.sha ?? (head === dev ? head : parents[1]);
   const marker = "<!-- hhf-dev-merge " + head + " -->";
   const own = releases.find((r) => r.body?.includes(marker));
   if (own && !own.draft) return "Already published " + own.tag_name;
@@ -142,13 +228,29 @@ export function release(env = process.env, run = command) {
     [
       marker,
       "",
+      ...(tag === "v0.1.0"
+        ? [
+            "**Mandatory migration for existing installations.** The new `latest` image requires a separate data volume and secrets. [Follow the migration guide](" +
+              repoURL +
+              "/blob/" +
+              head +
+              "/MIGRATION.md) before upgrading. The previous shell container remains available as `legacy`.",
+            "",
+          ]
+        : []),
       "## Changes",
       "",
       ...changes,
       "",
       "[Compare changes](" + repoURL + "/compare/" + from + "..." + head + ")",
       "",
-      "This GitHub release covers the merged source. Container promotion is separate.",
+      "Docker Hub and GHCR use the same image indexes as the [dev build](" +
+        repoURL +
+        "/commit/" +
+        source +
+        "). Set `CTI_TAG=" +
+        tag +
+        "` to pin this release.",
     ].join("\n");
   const history = [{ tag_name: tag, body: notes }, ...stable].map(
     (r) =>
@@ -187,6 +289,8 @@ export function release(env = process.env, run = command) {
       notesFile,
     );
   gh("release", "upload", tag, asset, "--clobber");
+  if (env.PROMOTE_IMAGES === "true")
+    promote({ repo, head, source, tag, dir }, run);
   gh("release", "edit", tag, "--draft=false", "--latest");
   return "Published " + repoURL + "/releases/tag/" + tag;
 }

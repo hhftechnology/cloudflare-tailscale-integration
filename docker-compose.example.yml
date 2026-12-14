@@ -1,7 +1,7 @@
 # Copy to compose.yaml. Create the two secret files before starting.
 services:
   manager:
-    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-dev}
+    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-latest}
     build:
       context: .
       target: manager

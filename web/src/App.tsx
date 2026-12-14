@@ -269,7 +269,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
     );
   }
   const config = editing ? draft : state;
-  const actions = edit && (!draft || editing);
+  const actions = edit && !state?.migrationRequired && (!draft || editing);
   async function save(config: Draft) {
     await api.post("/draft", writable(config));
     finish();
@@ -881,6 +881,22 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
             </div>
           </header>
           <main className="stack">
+            {state?.migrationRequired && (
+              <Banner type="warning" title="Migration required">
+                {draft
+                  ? "Save a copy of your changes and discard this draft before importing legacy settings."
+                  : admin
+                    ? "Back up the old container and its state. Open Services and choose Import legacy settings. Stop the old connector before applying."
+                    : "An administrator must import the old configuration before you can edit routes."}{" "}
+                <a
+                  href="https://github.com/hhftechnology/cloudflare-tailscale-integration/blob/main/MIGRATION.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Migration guide
+                </a>
+              </Banner>
+            )}
             {error && (
               <Banner
                 type="danger"

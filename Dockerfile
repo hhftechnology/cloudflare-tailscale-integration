@@ -7,7 +7,8 @@ RUN --mount=type=cache,id=cti-pnpm,target=/pnpm/store corepack pnpm install --fr
 
 FROM ui-deps AS ui
 COPY web/ ./
-RUN corepack pnpm run build
+ARG CTI_VERSION
+RUN VITE_CTI_VERSION="$CTI_VERSION" corepack pnpm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS toolchain
 ENV GOTOOLCHAIN=local CGO_ENABLED=0

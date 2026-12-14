@@ -344,7 +344,9 @@ test("configured services share private identities and stay searchable on mobile
     "href",
     "https://github.com/hhftechnology/cloudflare-tailscale-integration",
   );
-  await expect(page.getByRole("contentinfo")).toContainText("v0.1.0-dev");
+  await expect(page.getByRole("contentinfo")).toContainText(
+    process.env.CTI_EXPECT_VERSION || /^.*v\d+\.\d+\.\d+(?:-dev)?/s,
+  );
   await button("Collapse sidebar").click();
   await button("Expand sidebar").click();
   await page.setViewportSize({ width: 1440, height: 1200 });

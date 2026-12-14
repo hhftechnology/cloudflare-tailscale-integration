@@ -7,14 +7,17 @@
     <a href="#a-tour">Take the tour</a> ·
     <a href="#cloudflare-hostnames">Cloudflare</a> ·
     <a href="#advanced-tailscale-workers">Advanced Tailscale</a> ·
-    <a href="https://forum.hhf.technology">Community forum</a>
+    <a href="https://forum.hhf.technology/t/14892">Community forum</a>
   </p>
 
-[![Build and test](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml/badge.svg?branch=dev)](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml)
+[![Build and test](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml)
 [![Docker pulls](https://img.shields.io/docker/pulls/hhftechnology/cloudflare-tailscale-integration?style=flat-square)](https://hub.docker.com/r/hhftechnology/cloudflare-tailscale-integration)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 </div>
+
+> [!WARNING]
+> **Existing users must [migrate before upgrading](MIGRATION.md).** The `latest` image now runs Tunnel Manager. Updating the old shell container in place will interrupt access. Pause automatic updates, pin the old image and keep its state until you verify the new routes. New installations can go straight to [Quick start](#quick-start).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/01-dashboard.png">
@@ -22,9 +25,6 @@
 </picture>
 
 <p align="center"><sub>Full-page captures from Kiri with example services and an isolated Tailscale control server. The Cloudflare connector is deliberately stopped. <a href="docs/screenshots/README.md">Browse all 12 screens in both themes</a>.</sub></p>
-
-> [!IMPORTANT]
-> The dashboard is available in the **`dev` preview**. Use a separate data volume to try it. If you run the older shell-based container, read [Migration, backup and recovery](#migration-backup-and-recovery) before replacing it.
 
 ## What can I share?
 
@@ -46,7 +46,7 @@ Use Docker with Compose v2 or later, Linux containers, and OpenSSL. The example 
 For Linux or macOS, run these commands in a POSIX shell. Create the secrets **once**. The parent directory protects the files on the host while Compose mounts each file for the unprivileged process.
 
 ```sh
-git clone --branch dev https://github.com/hhftechnology/cloudflare-tailscale-integration.git
+git clone --branch main https://github.com/hhftechnology/cloudflare-tailscale-integration.git
 cd cloudflare-tailscale-integration
 mkdir -m 700 .local &&
   openssl rand -hex 32 > .local/master_key &&
@@ -63,7 +63,7 @@ docker compose -f docker-compose.example.yml up -d --no-build
 On Windows with Kiri, use PowerShell 7 in a private checkout. Skip secret generation when updating an installation.
 
 ```powershell
-git clone --branch dev https://github.com/hhftechnology/cloudflare-tailscale-integration.git
+git clone --branch main https://github.com/hhftechnology/cloudflare-tailscale-integration.git
 Set-Location cloudflare-tailscale-integration
 if (Test-Path .local) { throw 'Secret directory already exists. Reuse your original files.' }
 New-Item -ItemType Directory -Path .local -ErrorAction Stop
@@ -260,8 +260,8 @@ Embedded identities handle ordinary private routes. For Tailscale SSH, route adv
 
 ```sh
 image=hhftechnology/cloudflare-tailscale-integration
-docker pull "$image:dev-worker"
-export CTI_WORKER_IMAGE=$(docker image inspect --format '{{.Id}}' "$image:dev-worker")
+docker pull "$image:${CTI_TAG:-latest}-worker"
+export CTI_WORKER_IMAGE=$(docker image inspect --format '{{.Id}}' "$image:${CTI_TAG:-latest}-worker")
 export CTI_DOCKER_GID=$(stat -c %g /var/run/docker.sock)
 export CTI_WORKER_NETWORK=cti-apps
 docker network create "$CTI_WORKER_NETWORK"
@@ -272,7 +272,7 @@ Attach the intended application to `cti-apps` before forwarding traffic. Keep th
 
 ## Migration, backup and recovery
 
-- **Migrating from the shell container** — save the original Compose file, image digest and state volumes. Start with a separate empty manager volume. Pass the original environment to the manager temporarily. Before the first apply, choose **Services → Import legacy settings** and check each destination, flag and warning. The importer reads `ENABLE_TAILSCALE`, `TAILSCALE_AUTH_KEY`, `TAILSCALE_HOSTNAME`, `TARGET_PORTS`, `ENABLE_CLOUDFLARE` and `CLOUDFLARE_TUNNEL_TOKEN`. Resolve conflicting aliases first. It imports settings only. Enrollment with a fresh key creates a new node. Keep the original state and plan a separate identity cutover. Stop the old connector before enabling its replacement. Remove legacy environment values after import.
+- **Mandatory migration from the shell container** — follow the [cutover and rollback guide](MIGRATION.md) with the [temporary migration overlay](compose.migrate.yml). On a fresh volume with legacy variables, an administrator must import settings before editing routes. Review the draft, stop the original connectors, then apply.
 - **Backup** — stop the manager and any workers before snapshotting the complete manager, agent and worker data volumes. Protect node state as credentials. Keep the matching master key and image digests separately. Never run two restored copies of an identity simultaneously.
 - **Upgrade** — record current digests, back up, pull the chosen revision, recreate the stack and verify the saved configuration and a real client request. A commit-specific candidate uses `CTI_TAG=dev-<full-commit-sha>`. Update the worker ID separately.
 - **Rollback** — stop the new deployment, restore the matching volumes and secret files and start the previous images. Check DNS, ingress and Access separately. A database restore cannot reverse remote writes.
@@ -296,13 +296,15 @@ Docker Hub and GHCR publish Linux amd64 and arm64 builds. Use `hhftechnology/clo
 
 | Tag | Purpose |
 | --- | --- |
-| `dev` | Manager, embedded web UI, ordinary Tailscale identities and cloudflared |
-| `dev-agent` | Optional restricted Docker management agent |
-| `dev-worker` | Optional advanced Tailscale node |
+| `latest`, `stable`, `v0.1.0` | Manager with the web UI, ordinary Tailscale identities and cloudflared |
+| `latest-agent`, `stable-agent`, `v0.1.0-agent` | Optional restricted Docker management agent |
+| `latest-worker`, `stable-worker`, `v0.1.0-worker` | Optional advanced Tailscale node |
+| `dev`, `dev-agent`, `dev-worker` | Development builds for an isolated test installation |
+| `legacy` | Previous shell-based image for migration and rollback only |
 
-Pin `dev-<full-commit-sha>` for repeatable deployments. The optional images use the same prefix with `-agent` and `-worker` suffixes. Confirm the image digest before deploying.
+Compose defaults to `latest`. Set `CTI_TAG=v0.1.0` to pin the first release. Use `CTI_TAG=dev` or `dev-<full-commit-sha>` for testing. The optional images use the same prefix with `-agent` and `-worker` suffixes. Confirm the image digest before deploying.
 
-After checks pass, a merge from `dev` to `main` creates a [GitHub source release](https://github.com/hhftechnology/cloudflare-tailscale-integration/releases) with release notes and a cumulative [changelog](CHANGELOG.md). The first release is `v0.1.0`. Later merges increment the patch number. Stable Docker promotion remains a separate step.
+Developers perform live provider checks before merging. Keep those credentials outside GitHub Actions. Once CI passes, merging `dev` into `main` promotes the same image digests from the successful development build and publishes a [GitHub release](https://github.com/hhftechnology/cloudflare-tailscale-integration/releases) with notes and a cumulative [changelog](CHANGELOG.md). The first release is `v0.1.0`. Each later merge increments the patch number. If the dev build is still running, wait for it to finish and rerun the failed release job.
 
 ## Develop and test
 

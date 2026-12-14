@@ -7,12 +7,34 @@ import (
 	"strings"
 )
 
+// LegacyConfigured distinguishes a first-run migration from a clean setup.
+// Check only the presence of values. Never put credentials into diagnostics.
+func LegacyConfigured() bool {
+	for _, name := range []string{
+		"ENABLE_TAILSCALE", "ENABLE_CLOUDFLARE", "TAILSCALE_AUTH_KEY", "TAILSCALE_AUTHKEY",
+		"TAILSCALE_HOSTNAME", "CLOUDFLARE_TUNNEL_TOKEN", "CLOUDFLARED_TOKEN",
+		"CLOUDFLARE_TUNNEL_ID", "TARGET_PORTS", "SERVICE_PORT",
+		"TAILSCALE_SSH", "TAILSCALE_ACCEPT_DNS", "TAILSCALE_ACCEPT_ROUTES",
+		"TAILSCALE_ADVERTISE_EXIT_NODE", "TAILSCALE_ADVERTISE_ROUTES",
+	} {
+		if os.Getenv(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Legacy builds a review-only draft from the environment the old container saw.
 // The caller must persist it only on first import, encrypted, and redact before
 // displaying. Never read, move or modify a running tailscaled's private state.
 func Legacy() (Config, []string, error) {
 	c := empty()
 	var warnings []string
+	for _, name := range []string{"ENABLE_TAILSCALE", "ENABLE_CLOUDFLARE"} {
+		if v := os.Getenv(name); v != "" && v != "true" && v != "false" {
+			return empty(), nil, errors.New("set " + name + " to true or false")
+		}
+	}
 	for _, pair := range [][2]string{
 		{"TAILSCALE_AUTHKEY", "TAILSCALE_AUTH_KEY"},
 		{"CLOUDFLARED_TOKEN", "CLOUDFLARE_TUNNEL_TOKEN"},

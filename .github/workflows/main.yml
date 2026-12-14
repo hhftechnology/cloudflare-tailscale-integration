@@ -73,6 +73,7 @@ jobs:
           cache-from: type=gha,scope=manager
           cache-to: type=gha,scope=manager,mode=max
           provenance: false
+      - run: bash scripts/check-image.sh cti:check --migration
       - run: bash scripts/check-image.sh cti:check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -80,6 +81,7 @@ jobs:
           path: web/test-results/*.png
           if-no-files-found: error
   images:
+    if: github.ref != 'refs/heads/main'
     needs: [go, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -102,6 +104,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Identify the candidate version
+        id: candidate
+        run: |
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { nextVersion } from "./scripts/release.mjs";
+          import { execFileSync } from "node:child_process";
+          console.log("tag=" + nextVersion(execFileSync("git", ["tag", "--list", "v*"], {encoding:"utf8"}).split("\n")));
+          NODE
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         if: matrix.target == 'worker'
         with:
@@ -123,6 +134,7 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
+          build-args: CTI_VERSION=${{ steps.candidate.outputs.tag }}
           platforms: linux/amd64,linux/arm64
           push: ${{ env.PUBLISH == 'true' }}
           provenance: mode=max
@@ -165,10 +177,15 @@ jobs:
           if-no-files-found: error
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: images
+    needs: [go, browser]
     permissions:
       contents: write
       pull-requests: read
+      actions: read
+      packages: write
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     uses: ./.github/workflows/release.yml
   publish-dev:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'

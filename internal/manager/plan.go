@@ -268,6 +268,7 @@ func (s *Server) apply(r *http.Request, st *system, u *auth.User) (any, error) {
 	st.Review = nil
 	st.Adoption = nil
 	st.Draft = nil
+	st.LegacyDraft = false
 	st.Notices = nil
 	st.Owner = ""
 	st.History = append([]Operation{{ID: uid(), CreatedAt: time.Now().UTC(), Results: []result{}}}, st.History...)

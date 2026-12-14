@@ -60,6 +60,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if raw == "" && manager.LegacyConfigured() {
+		return errors.New("migration required: the legacy container cannot upgrade in place. Keep the old state, start a separate manager with its own secrets and import settings. See https://github.com/hhftechnology/cloudflare-tailscale-integration/blob/main/MIGRATION.md")
+	}
 	key, err := hex.DecodeString(raw)
 	if err != nil || len(key) != 32 {
 		return errors.New("CTI_MASTER_KEY_FILE must contain a 32-byte hex key")

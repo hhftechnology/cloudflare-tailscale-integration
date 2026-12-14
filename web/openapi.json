@@ -1050,6 +1050,7 @@
       "State": {
         "type": "object",
         "properties": {
+          "migrationRequired": { "type": "boolean" },
           "version": { "type": "integer" },
           "services": {
             "type": "array",

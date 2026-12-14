@@ -46,6 +46,24 @@ func TestLegacyDraftImport(t *testing.T) {
 		}
 		return string(raw)
 	}
+	if !strings.Contains(call("state"), `"migrationRequired":true`) {
+		t.Fatal("legacy settings must require migration on first launch")
+	}
+	for _, action := range []string{"draft", "apply", "preview", "adopt"} {
+		if _, err := s.dispatch(req, user, action); err == nil || !strings.Contains(err.Error(), "Migration required") {
+			t.Fatalf("%s could bypass migration: %v", action, err)
+		}
+	}
+	call("legacy")
+	var imported system
+	if err := s.get("state", &imported); err != nil || imported.Draft == nil {
+		t.Fatal("missing legacy draft")
+	}
+	req.SetPathValue("id", imported.Draft.ID)
+	call("discard")
+	if !strings.Contains(call("state"), "migrationRequired") {
+		t.Fatal("discard bypassed mandatory migration")
+	}
 	call("legacy")
 	var value []byte
 	if err := s.db.QueryRow("SELECT value FROM manager_state WHERE name='state'").Scan(&value); err != nil || strings.Contains(string(value), "synthetic-") {
@@ -64,7 +82,9 @@ func TestLegacyDraftImport(t *testing.T) {
 	if state.Draft.connector("legacy-tailscale").AuthKey != "synthetic-key" || state.Draft.connector("legacy-cloudflare").Token != "synthetic-token" {
 		t.Fatal("encrypted credentials missing on reopen")
 	}
-	call("state")
+	if strings.Contains(call("state"), "migrationRequired") {
+		t.Fatal("persisted draft must allow review")
+	}
 	req.SetPathValue("id", state.Draft.ID)
 	review := call("preview")
 	if !strings.Contains(review, "tcp://app:8100") || !strings.Contains(review, "tcp://app:8101") || strings.Contains(review, "tcp://app:9999") {
@@ -83,7 +103,7 @@ func TestLegacyDraftImport(t *testing.T) {
 	if _, err := s.dispatch(req, user, "legacy"); err == nil {
 		t.Fatal("accepted import after the initial configuration")
 	}
-	if !strings.Contains(call("state"), "tcp://edited:5000") {
+	if view := call("state"); !strings.Contains(view, "tcp://edited:5000") || strings.Contains(view, "migrationRequired") {
 		t.Fatal("legacy variables overwrote an existing service")
 	}
 }

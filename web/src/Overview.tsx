@@ -21,7 +21,7 @@ import { version } from "../package.json";
 const repo =
   "https://github.com/hhftechnology/cloudflare-tailscale-integration";
 const links = [
-  ["Documentation", repo + "/blob/dev/README.md", BookOpen],
+  ["Documentation", repo + "/blob/main/README.md", BookOpen],
   ["Source on GitHub", repo, FolderGit2],
   ["Community forum", "https://forum.hhf.technology", MessagesSquare],
 ] as const;
@@ -49,7 +49,9 @@ export function Footer() {
       <div className="bar">
         <div className="line">
           <Brand />
-          <code className="subtle">v{version}</code>
+          <code className="subtle">
+            {import.meta.env.VITE_CTI_VERSION || `v${version}`}
+          </code>
         </div>
         <ProjectLinks />
       </div>

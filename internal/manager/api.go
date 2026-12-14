@@ -31,15 +31,16 @@ type Server struct {
 	background sync.WaitGroup
 }
 type system struct {
-	Current  Config
-	Draft    *Config
-	Owner    string
-	Adoption map[string]cf.Snapshot
-	Review   *review
-	History  []Operation
-	Last     *job
-	Paused   map[string]bool
-	Notices  []string
+	Current     Config
+	Draft       *Config
+	Owner       string
+	Adoption    map[string]cf.Snapshot
+	Review      *review
+	History     []Operation
+	Last        *job
+	Paused      map[string]bool
+	Notices     []string
+	LegacyDraft bool
 }
 type review struct {
 	ID      string
@@ -257,6 +258,10 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		return nil, err
 	}
 	c := st.Current
+	migrate := c.Version == 0 && !st.LegacyDraft && LegacyConfigured()
+	if migrate && (action == "draft" || action == "preview" || action == "apply" || action == "adopt") {
+		return nil, conflict("Migration required. An admin must import legacy settings in Services before editing routes.")
+	}
 	if action == "state" {
 		view := redact(c)
 		for i := range view.Connectors {
@@ -276,6 +281,9 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 			}
 		}
 		out := reply{"services": view.Services, "connectors": view.Connectors, "routes": view.Routes, "version": c.Version, "operations": st.History}
+		if migrate {
+			out["migrationRequired"] = true
+		}
 		if st.Draft != nil && (u.ID == st.Owner || admin) {
 			out["draft"] = redact(*st.Draft)
 		}
@@ -331,6 +339,10 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		if err != nil {
 			return nil, invalid(err.Error())
 		}
+		if migrate && len(d.Connectors) == 0 {
+			return nil, invalid("No enabled providers. Check ENABLE_TAILSCALE and ENABLE_CLOUDFLARE or remove unused legacy variables for a clean installation.")
+		}
+		st.LegacyDraft = true
 		st.Notices = warnings
 		return s.draft(&st, d, u)
 	case "preview", "discard", "apply":
@@ -342,6 +354,7 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		}
 		if action == "discard" {
 			st.Draft = nil
+			st.LegacyDraft = false
 			st.Review = nil
 			st.Adoption = nil
 			st.Notices = nil

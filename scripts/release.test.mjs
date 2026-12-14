@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDevMerge, nextVersion, release } from "./release.mjs";
 
 const head = "a".repeat(40),
@@ -19,7 +20,7 @@ const pr = {
   merged_at: "2026-01-01",
   merge_commit_sha: head,
   base: branch("main"),
-  head: branch("dev"),
+  head: { ...branch("dev"), sha: dev },
 };
 const args = {
   repo,
@@ -134,3 +135,66 @@ test("preserves previous notes and resumes a failed upload", () => {
   assert.match(release(env, run), /v0\.1\.10$/);
   assert.deepEqual(calls, ["create", "upload", "edit"]);
 });
+
+function buildFixture(failure) {
+  const { run: base, calls } = fake();
+  const refs = new Map();
+  const run = (file, ...args) => {
+    if (file === "gh" && args[0] === "api" && args[1].includes("/git/commits/"))
+      return failure === "tree" ? before : head;
+    if (file === "gh" && args[0] === "run") {
+      if (args[1] === "list") {
+        assert.ok(args.includes(dev));
+        return failure === "build" ? "" : "177";
+      }
+      for (const part of ["manager", "agent", "worker"]) {
+        const dir = join(args.at(-1), "digest-" + part);
+        mkdirSync(dir);
+        const digest =
+          failure === "artifact" && part === "worker"
+            ? "bad"
+            : "sha256:" + "d".repeat(64);
+        writeFileSync(join(dir, part + ".digest"), part + " " + digest);
+      }
+      return "";
+    }
+    if (file === "docker") {
+      if (args[2] === "create") {
+        assert.ok(!calls.includes("edit"));
+        refs.set(args[4], args[5].split("@")[1]);
+        return "";
+      }
+      return (
+        "Digest:    " + (failure === "registry" ? "bad" : refs.get(args.at(-1)))
+      );
+    }
+    return base(file, ...args);
+  };
+  return { run, refs, calls };
+}
+test("promotes the dev indexes, preserves rollback and moves latest before publishing", () => {
+  const { run, refs, calls } = buildFixture();
+  release({ ...env, PROMOTE_IMAGES: "true" }, run);
+  for (const image of [repo, "ghcr.io/" + repo]) {
+    assert.ok(refs.get(image + ":legacy").startsWith("sha256:e2499c54"));
+    for (const suffix of ["", "-worker", "-agent"]) {
+      for (const alias of ["v0.1.0", "latest", "stable"])
+        assert.equal(
+          refs.get(image + ":" + alias + suffix),
+          "sha256:" + "d".repeat(64),
+        );
+    }
+  }
+  assert.deepEqual(calls, ["create", "upload", "edit"]);
+});
+for (const failure of ["tree", "build", "artifact", "registry"]) {
+  test("blocks publication on invalid " + failure, () => {
+    const { run, refs, calls } = buildFixture(failure);
+    assert.throws(
+      () => release({ ...env, PROMOTE_IMAGES: "true" }, run),
+      /differ|dev image build|Invalid image|Unexpected index/,
+    );
+    assert.ok(!calls.includes("edit"));
+    assert.ok(!refs.has(repo + ":latest"));
+  });
+}

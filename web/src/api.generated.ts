@@ -1230,6 +1230,7 @@ export interface components {
             routes: components["schemas"]["Route"][];
         };
         State: {
+            migrationRequired?: boolean;
             version: number;
             services: components["schemas"]["Service"][];
             connectors: components["schemas"]["Connector"][];
