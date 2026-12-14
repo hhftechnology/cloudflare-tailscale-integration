@@ -58,7 +58,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build 
     -o /out/ ./cmd/tailscale ./cmd/tailscaled
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS worker
-RUN apk add --no-cache ca-certificates iptables ip6tables iproute2 iptables-legacy iputils && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates iptables ip6tables iproute2 iptables-legacy iputils && \
     adduser -D -u 1000 -h /home/cti -s /bin/sh cti
 COPY --from=tailscale /out/ /usr/local/bin/
 COPY --from=build-worker /out/worker /worker

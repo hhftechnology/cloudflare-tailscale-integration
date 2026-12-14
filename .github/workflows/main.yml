@@ -144,7 +144,7 @@ jobs:
           set -euo pipefail
           ref="ghcr.io/$IMAGE@$DIGEST"
           docker pull --platform linux/amd64 "$ref"
-          docker save -o "$RUNNER_TEMP/$TARGET.tar" "$ref"
+          docker save -o "$RUNNER_TEMP/$TARGET.tar" "$(docker image inspect --format '{{.Id}}' "$ref")"
           docker run --rm -v "$RUNNER_TEMP/$TARGET.tar:/candidate.tar:ro" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
