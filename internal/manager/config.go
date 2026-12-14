@@ -96,6 +96,7 @@ func redact(c Config) Config {
 	}
 	return c
 }
+
 // Token-only external tunnels can be completed before guided import. Once
 // supplied, provider IDs stay bound to this connector and its credentials.
 func sameProvider(old, next Connector) bool {
