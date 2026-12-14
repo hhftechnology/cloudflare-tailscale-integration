@@ -209,8 +209,10 @@ func (a *agent) ready(ctx context.Context, r record) error {
 }
 
 func Serve() error {
-	const dir = "/data"
-	const socket = "/run/control/agent.sock"
+	return serve("/data", "/run/control/agent.sock", unixClient("/var/run/docker.sock"), net.Listen)
+}
+
+func serve(dir, socket string, dockerClient *http.Client, listen func(string, string) (net.Listener, error)) error {
 	image, network := os.Getenv("CTI_WORKER_IMAGE"), os.Getenv("CTI_WORKER_NETWORK")
 	if !imageID.MatchString(image) || !identifier.MatchString(network) || network == "host" || network == "none" || network == "bridge" || network == "default" {
 		return errors.New("set CTI_WORKER_IMAGE to an immutable local image ID and CTI_WORKER_NETWORK to a dedicated bridge")
@@ -232,20 +234,20 @@ func Serve() error {
 		return errOwnership
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	docker, err := negotiateEngine(ctx, unixClient("/var/run/docker.sock"))
+	docker, err := negotiateEngine(ctx, dockerClient)
 	cancel()
 	if err != nil {
 		return err
 	}
 	a := agent{engine: docker, dir: dir, installation: string(id), image: image, network: network, controlURL: os.Getenv("CTI_TS_CONTROL_URL")}
 	key := rand.Text() + rand.Text()
-	if err = save("/run/control/agent.key", []byte(key)); err != nil {
+	if err = save(filepath.Join(filepath.Dir(socket), "agent.key"), []byte(key)); err != nil {
 		return err
 	}
 	if err = os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ln, err := net.Listen("unix", socket)
+	ln, err := listen("unix", socket)
 	if err != nil {
 		return err
 	}

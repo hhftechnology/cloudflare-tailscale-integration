@@ -6,8 +6,13 @@ import (
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/advanced"
 )
 
+var (
+	serve = advanced.Serve
+	fatal = log.Fatal
+)
+
 func main() {
-	if err := advanced.Serve(); err != nil {
-		log.Fatal(err)
+	if err := serve(); err != nil {
+		fatal(err)
 	}
 }

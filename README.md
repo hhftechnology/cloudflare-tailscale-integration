@@ -341,7 +341,8 @@ The Go server embeds the React 19 and Vite 8 build. The UI uses [Nathan Sanders'
 ```sh
 go mod verify
 go vet ./...
-go test -race -timeout=5m -cover ./...
+go test -race -shuffle=on -timeout=5m -coverprofile=coverage.out ./...
+node scripts/go-coverage.mjs coverage.out $(go list ./...)
 cd web
 pnpm install --frozen-lockfile
 pnpm run check-api
@@ -352,6 +353,8 @@ cd ..
 node scripts/components.mjs --check
 node --test scripts/*.test.mjs
 ```
+
+CI measures covered Go statements per package, including all three commands and their internal packages. Every package must meet 90% before rounding; high coverage in one package cannot offset another. The coverage profile is retained for diagnosis. The browser and Docker worker suites remain separate required checks.
 
 Build the packaged app from the repository root on Kiri. To test edits, use the local tag with Compose and a disposable project and secrets.
 

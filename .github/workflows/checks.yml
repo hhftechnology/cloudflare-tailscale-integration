@@ -45,7 +45,14 @@ jobs:
           go test -run='^$' -fuzz='^FuzzDestination$' -fuzztime=30s -parallel=2 ./internal/manager
           node scripts/components.mjs --check
           node --test scripts/*.test.mjs
+      - name: Require 90% statement coverage in each Go package
+        shell: bash
+        run: |
+          packages=$(go list ./...)
+          mapfile -t coverage_packages <<< "$packages"
+          node scripts/go-coverage.mjs coverage.out "${coverage_packages[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('coverage.out') != '' }}
         with:
           name: go-coverage
           path: coverage.out
