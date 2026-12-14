@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -34,17 +35,34 @@ func secret(name string) (string, error) {
 	return os.Getenv(name), nil
 }
 func main() {
+	syscall.Umask(0077)
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-	if err := run(); err != nil {
+	if err := run(context.Background(), os.Args[1:], os.Stdin, commandIO{
+		shutdown:        shutdownContext,
+		health:          (&http.Client{Timeout: 3 * time.Second}).Get,
+		listen:          (*http.Server).ListenAndServe,
+		serveManagement: (*manager.Runtime).ServeManagement,
+	}); err != nil {
 		slog.Error("Manager startup failed", "reason", startupFailure(err))
 		os.Exit(1)
 	}
 }
-func run() error {
-	syscall.Umask(0077)
-	if len(os.Args) == 2 && os.Args[1] == "health" {
-		c := http.Client{Timeout: 3 * time.Second}
-		r, err := c.Get("http://127.0.0.1:8080/healthz")
+
+func shutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+}
+
+// commandIO isolates network I/O without substituting the manager, database or HTTP handlers.
+type commandIO struct {
+	shutdown        func(context.Context) (context.Context, context.CancelFunc)
+	health          func(string) (*http.Response, error)
+	listen          func(*http.Server) error
+	serveManagement func(*manager.Runtime, context.Context, http.Handler, string) error
+}
+
+func run(parent context.Context, args []string, input io.Reader, io commandIO) error {
+	if len(args) == 1 && args[0] == "health" {
+		r, err := io.health("http://127.0.0.1:8080/healthz")
 		if err != nil {
 			return err
 		}
@@ -74,15 +92,15 @@ func run() error {
 		return err
 	}
 	defer s.Close()
-	if len(os.Args) > 1 {
-		if len(os.Args) != 3 || os.Args[1] != "recover" {
+	if len(args) > 0 {
+		if len(args) != 2 || args[0] != "recover" {
 			return errors.New("usage: manager [health | recover USERNAME < password-file]")
 		}
-		line, _, err := bufio.NewReader(os.Stdin).ReadLine()
+		line, _, err := bufio.NewReader(input).ReadLine()
 		if err != nil {
 			return err
 		}
-		return s.Auth.Recover(os.Args[2], string(line))
+		return s.Auth.Recover(args[1], string(line))
 	}
 	slog.Info("Manager data opened", "event", "manager_data_ready", "version", updates.Version, "revision", updates.Revision, "custom_data_directory", dir != "/data")
 	if err := s.Restore(); err != nil {
@@ -112,7 +130,11 @@ func run() error {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		s.Handler.ServeHTTP(w, r)
 	})
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	shutdown := io.shutdown
+	if shutdown == nil {
+		shutdown = context.WithCancel
+	}
+	ctx, cancel := shutdown(parent)
 	defer cancel()
 	go s.Updates.Run(ctx)
 	mgmt, err := secret("CTI_MANAGEMENT_AUTH_KEY")
@@ -128,13 +150,15 @@ func run() error {
 				}
 				handler.ServeHTTP(w, r)
 			})
-			if err := s.Runtime.ServeManagement(ctx, remote, mgmt); err != nil && ctx.Err() == nil {
+			if err := io.serveManagement(s.Runtime, ctx, remote, mgmt); err != nil && ctx.Err() == nil {
 				slog.Warn("Management identity unavailable. Use host loopback for recovery.", "event", "management_unavailable")
 			}
 		}()
 	}
 	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 65 * time.Second}
+	shutdownComplete := make(chan struct{})
 	go func() {
+		defer close(shutdownComplete)
 		<-ctx.Done()
 		slog.Info("Manager shutting down", "event", "manager_shutdown")
 		shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
@@ -142,7 +166,10 @@ func run() error {
 		srv.Shutdown(shutdown)
 	}()
 	slog.Info("Service manager starting", "event", "manager_starting", "port", 8080)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	err = io.listen(srv)
+	cancel()
+	<-shutdownComplete
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	slog.Info("Service manager stopped", "event", "manager_stopped")

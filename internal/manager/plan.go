@@ -12,7 +12,16 @@ import (
 	cf "github.com/hhftechnology/cloudflare-tailscale-integration/internal/cloudflare"
 )
 
-func (s *Server) client(x Connector) *cf.Client {
+type tunnelProvider interface {
+	Policies(context.Context) ([]cf.Policy, error)
+	Snapshot(context.Context) (cf.Snapshot, error)
+	Apply(context.Context, cf.Snapshot, []cf.Route, []cf.Route, bool) (map[string]error, error)
+}
+
+func (s *Server) client(x Connector) tunnelProvider {
+	if s.provider != nil {
+		return s.provider(x)
+	}
 	return cf.New(x.AccountID, x.TunnelID, x.ZoneID, x.APIToken).WithOwnerKey(s.key)
 }
 func (c Config) remote(id string) []cf.Route {

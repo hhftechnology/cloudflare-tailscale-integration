@@ -103,3 +103,67 @@ func TestStopConnectorWithLegacyNilPausedMap(t *testing.T) {
 		t.Fatalf("pause was not saved: %v", err)
 	}
 }
+
+func TestDraftOwnershipAndConnectorActionConflicts(t *testing.T) {
+	t.Setenv("CTI_SETUP_TOKEN", strings.Repeat("z", 36))
+	s, err := Open(t.TempDir(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	current := sample()
+	current.Version = 1
+	current.Connectors[0].Enabled = false
+	draft := current
+	draft.ID = "draft"
+	st := system{Current: current, Draft: &draft, Owner: "owner"}
+	if err := s.save(&st); err != nil {
+		t.Fatal(err)
+	}
+	admin := &auth.User{ID: "admin", Role: "admin"}
+	owner := &auth.User{ID: "owner", Role: "operator"}
+	viewer := &auth.User{ID: "reader", Role: "viewer"}
+	call := func(u *auth.User, id, action string) (any, error) {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/"+action, nil)
+		r.SetPathValue("id", id)
+		return s.dispatch(r, u, action)
+	}
+	for _, u := range []*auth.User{owner, viewer, admin} {
+		got, err := call(u, "", "state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, hasDraft := got.(reply)["draft"]
+		if hasDraft != (u != viewer) {
+			t.Fatalf("%s: draft visibility %t", u.Role, hasDraft)
+		}
+	}
+	id := current.Connectors[0].ID
+	for _, tc := range []struct {
+		u      *auth.User
+		id     string
+		action string
+		want   string
+	}{
+		{viewer, id, "stop", denied.Error()},
+		{admin, id, "start", "Enable this connector"},
+		{admin, id, "restart", "Start the connector"},
+		{admin, "stale", "discard", "Draft expired"},
+		{admin, id, "retry", "Only the latest incomplete operation"},
+		{admin, "missing", "logs", missing.Error()},
+	} {
+		if _, err := call(tc.u, tc.id, tc.action); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %s: got %v, want %q", tc.u.Role, tc.action, err, tc.want)
+		}
+	}
+	if _, err := call(admin, draft.ID, "discard"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := call(owner, "", "state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := got.(reply)["draft"]; exists {
+		t.Fatal("discarded draft returned as active")
+	}
+}

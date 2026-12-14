@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/advanced"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 )
 
 const (
@@ -27,29 +29,60 @@ const (
 	bootstrap = "/state/launch.json"
 )
 
+type watcher interface {
+	Next() (ipn.Notify, error)
+	Close() error
+}
+
+type worker struct {
+	boot, marker, auth, tailnet string
+	status                      func(context.Context) (*ipnstate.Status, error)
+	watch                       func(context.Context) (watcher, error)
+	setServe                    func(context.Context, *ipn.ServeConfig) error
+	resolve                     func(context.Context, string) (string, error)
+	command                     func(context.Context, string, ...string) *exec.Cmd
+}
+
 func main() {
+	ctx := context.Background()
+	if len(os.Args) == 1 {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+		defer stop()
+	}
 	lc := &local.Client{Socket: socket, UseSocketOnly: true}
-	if len(os.Args) > 1 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	w := worker{
+		boot: bootstrap, marker: ready, auth: keyFile, tailnet: "/state/tailnet",
+		status: lc.StatusWithoutPeers, setServe: lc.SetServeConfig, resolve: destination,
+		watch:   func(ctx context.Context) (watcher, error) { return lc.WatchIPNBus(ctx, ipn.NotifyInitialState) },
+		command: exec.CommandContext,
+	}
+	if code := w.execute(ctx, os.Args[1:], os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func (w worker) execute(ctx context.Context, options []string, stderr io.Writer) int {
+	if len(options) > 0 {
+		if options[0] != "health" {
+			return 1
+		}
+		if _, err := os.Stat(w.marker); err != nil {
+			return 1
+		}
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		if os.Args[1] != "health" {
-			os.Exit(1)
-		}
-		if _, err := os.Stat(ready); err != nil {
-			os.Exit(1)
-		}
-		st, err := lc.StatusWithoutPeers(ctx)
+		st, err := w.status(ctx)
 		if err != nil || st.BackendState != "Running" || st.CurrentTailnet == nil {
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	if run(ctx, lc) != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, "worker unavailable, check enrollment, network and service destinations")
-		os.Exit(1)
+	if w.run(ctx) != nil && ctx.Err() == nil {
+		fmt.Fprintln(stderr, "worker unavailable, check enrollment, network and service destinations")
+		return 1
 	}
+	return 0
 }
 
 func args(l advanced.Launch) []string {
@@ -66,11 +99,11 @@ func args(l advanced.Launch) []string {
 	return a
 }
 
-func enroll(ctx context.Context, lc *local.Client, l advanced.Launch) error {
+func (w worker) enroll(ctx context.Context, l advanced.Launch) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	for {
-		st, err := lc.StatusWithoutPeers(ctx)
+		st, err := w.status(ctx)
 		if err == nil && st.BackendState != "NoState" {
 			if st.CurrentTailnet != nil && st.BackendState != "NeedsLogin" {
 				l.AuthKey = ""
@@ -84,20 +117,20 @@ func enroll(ctx context.Context, lc *local.Client, l advanced.Launch) error {
 		}
 	}
 	if l.AuthKey != "" {
-		if err := os.WriteFile(keyFile, []byte(l.AuthKey), 0600); err != nil {
+		if err := os.WriteFile(w.auth, []byte(l.AuthKey), 0600); err != nil {
 			return err
 		}
-		defer os.Remove(keyFile)
+		defer os.Remove(w.auth)
 	}
-	if err := exec.CommandContext(ctx, "tailscale", args(l)...).Run(); err != nil {
+	if err := w.command(ctx, "tailscale", args(l)...).Run(); err != nil {
 		return err
 	}
-	st, err := lc.StatusWithoutPeers(ctx)
+	st, err := w.status(ctx)
 	if err != nil || st.BackendState != "Running" || st.CurrentTailnet == nil {
 		return errors.New("not connected")
 	}
 	key := st.CurrentTailnet.MagicDNSSuffix
-	const path = "/state/tailnet"
+	path := w.tailnet
 	if saved, err := os.ReadFile(path); errors.Is(err, os.ErrNotExist) {
 		return os.WriteFile(path, []byte(key), 0600)
 	} else if err != nil || string(saved) != key {
@@ -109,15 +142,19 @@ func enroll(ctx context.Context, lc *local.Client, l advanced.Launch) error {
 // Pin each service to a checked address for this launch. Serve must never
 // proxy to the worker's local API, loopback or another tailnet address.
 func destination(ctx context.Context, target string) (string, error) {
+	return resolveDestination(ctx, target, net.DefaultResolver.LookupNetIP, net.InterfaceAddrs)
+}
+
+func resolveDestination(ctx context.Context, target string, lookup func(context.Context, string, string) ([]netip.Addr, error), interfaces func() ([]net.Addr, error)) (string, error) {
 	h, p, err := net.SplitHostPort(target)
 	if err != nil {
 		return "", err
 	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+	addresses, err := lookup(ctx, "ip", h)
 	if err != nil {
 		return "", err
 	}
-	self, err := net.InterfaceAddrs()
+	self, err := interfaces()
 	if err != nil {
 		return "", err
 	}
@@ -136,12 +173,12 @@ func destination(ctx context.Context, target string) (string, error) {
 	return "", errors.New("forbidden destination")
 }
 
-func run(ctx context.Context, lc *local.Client) error {
-	b, err := os.ReadFile(bootstrap)
+func (w worker) run(ctx context.Context) error {
+	b, err := os.ReadFile(w.boot)
 	if err != nil {
 		return err
 	}
-	if err = os.Remove(bootstrap); err != nil {
+	if err = os.Remove(w.boot); err != nil {
 		return err
 	}
 	var launch advanced.Launch
@@ -154,7 +191,7 @@ func run(ctx context.Context, lc *local.Client) error {
 	if !launch.NeedsTUN() {
 		flags = append(flags, "--tun=userspace-networking")
 	}
-	daemon := exec.CommandContext(ctx, "tailscaled", flags...)
+	daemon := w.command(ctx, "tailscaled", flags...)
 	daemon.Cancel = func() error { return daemon.Process.Signal(syscall.SIGTERM) }
 	daemon.WaitDelay = 3 * time.Second
 	daemon.Env = append(os.Environ(), "TS_SSH_DISABLE_FORWARDING=true", "TS_NO_LOGS_NO_SUPPORT=true")
@@ -164,18 +201,18 @@ func run(ctx context.Context, lc *local.Client) error {
 	done := make(chan struct{})
 	go func() { daemon.Wait(); cancel(); close(done) }()
 	defer func() { cancel(); <-done }()
-	if err = enroll(ctx, lc, launch); err != nil {
+	if err = w.enroll(ctx, launch); err != nil {
 		return err
 	}
 	if len(launch.Routes) > 0 {
 		// Foreground Serve rules expire with this watcher. A previous route
 		// is never reactivated from disk during a later restart.
-		w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+		bus, err := w.watch(ctx)
 		if err != nil {
 			return err
 		}
-		defer w.Close()
-		n, err := w.Next()
+		defer bus.Close()
+		n, err := bus.Next()
 		if err != nil || n.SessionID == "" {
 			return errors.New("missing session")
 		}
@@ -183,28 +220,28 @@ func run(ctx context.Context, lc *local.Client) error {
 		deadline, stop := context.WithTimeout(ctx, 8*time.Second)
 		defer stop()
 		for _, route := range launch.Routes {
-			addr, err := destination(deadline, route.Target)
+			addr, err := w.resolve(deadline, route.Target)
 			if err != nil {
 				return err
 			}
 			fg.TCP[route.Port] = &ipn.TCPPortHandler{TCPForward: addr}
 		}
-		if err = lc.SetServeConfig(deadline, &ipn.ServeConfig{Foreground: map[string]*ipn.ServeConfig{n.SessionID: fg}}); err != nil {
+		if err = w.setServe(deadline, &ipn.ServeConfig{Foreground: map[string]*ipn.ServeConfig{n.SessionID: fg}}); err != nil {
 			return err
 		}
 		go func() {
 			for {
-				if _, err := w.Next(); err != nil {
+				if _, err := bus.Next(); err != nil {
 					cancel()
 					return
 				}
 			}
 		}()
 	}
-	if err = os.WriteFile(ready, nil, 0600); err != nil {
+	if err = os.WriteFile(w.marker, nil, 0600); err != nil {
 		return err
 	}
-	defer os.Remove(ready)
+	defer os.Remove(w.marker)
 	<-ctx.Done()
 	return ctx.Err()
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConnectorDiagnosticsCoalesceAndKeepLastError(t *testing.T) {
@@ -146,5 +147,51 @@ func TestSetRetainsSpecificConnectorError(t *testing.T) {
 				t.Fatalf("unexpected connector failure state: %+v", diag)
 			}
 		})
+	}
+}
+
+func TestDiagnosticsEvictInactiveConnectors(t *testing.T) {
+	r := NewRuntime(t.TempDir())
+	r.record("oldest", "stopped", "info", "Stopped", "")
+	// Set a deterministic order instead of depending on wall-clock resolution.
+	r.logs["oldest"].updatedAt = time.Time{}
+	for i := range diagnosticConnectors - 1 {
+		r.record(fmt.Sprintf("node-%d", i), "stopped", "info", "Stopped", "")
+	}
+	r.operatorAction("newest", "start")
+	r.operatorAction("newest", "stop")
+	r.operatorAction("newest", "restart")
+	if len(r.logs) != diagnosticConnectors || len(r.Diagnostics("oldest").Events) != 0 {
+		t.Fatal("inactive connector not evicted")
+	}
+	events := r.Diagnostics("newest").Events
+	if len(events) != 3 || events[0].Code != "start_requested" || events[1].Code != "stop_requested" || events[2].Code != "restart_requested" {
+		t.Fatalf("unexpected operator activity: %+v", events)
+	}
+}
+
+func TestDiagnosticsSeparateEventsAndCombinedLogBudget(t *testing.T) {
+	r := NewRuntime(t.TempDir())
+	for i := range diagnosticLimit {
+		r.record("node", "destination_unavailable", "error", "Destination unavailable", fmt.Sprintf("route-%d", i))
+	}
+	w := &cloudflaredDiagnostics{emit: func(code, level, message string) { r.record("node", code, level, message, "") }}
+	for _, line := range []string{
+		`{"message":"Unable to reach the origin service"}`,
+		`{"message":"Updated to new configuration"}`,
+	} {
+		if _, err := w.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.record("node", "invalid-route", "error", "Unexpected", "invalid route identifier")
+	r.record("invalid connector identifier", "ignored", "error", "Unexpected", "")
+	got := r.Diagnostics("node")
+	if len(got.Events) != diagnosticLimit || len(got.Logs) != diagnosticLimit || len(got.TunnelEvents) != 2 ||
+		got.TunnelEvents[0].Code != "cloudflare_origin_unreachable" || got.TunnelEvents[1].Code != "cloudflare_configuration_updated" ||
+		got.LastError == nil || got.LastError.Code != "cloudflare_origin_unreachable" ||
+		len(r.Diagnostics("invalid connector identifier").Events) != 0 ||
+		got.Events[diagnosticLimit-1].Code != "destination_unavailable" {
+		t.Fatal("diagnostic storage, ordering, or bounds changed")
 	}
 }

@@ -142,3 +142,12 @@ func TestLegacyAdvancedAndDisabled(t *testing.T) {
 		t.Fatal("ID-only tunnel or disabled private routes became active")
 	}
 }
+
+func TestLegacyDisabledProvidersReturnsNotice(t *testing.T) {
+	legacyEnv(t, map[string]string{"ENABLE_TAILSCALE": "false", "ENABLE_CLOUDFLARE": "false"})
+	c, warnings, err := Legacy()
+	if err != nil || len(c.Connectors)+len(c.Services)+len(c.Routes) != 0 || len(warnings) != 1 ||
+		!strings.Contains(warnings[0], "No enabled legacy providers") {
+		t.Fatalf("unexpected result for disabled providers: %+v, %v, %v", c, warnings, err)
+	}
+}
