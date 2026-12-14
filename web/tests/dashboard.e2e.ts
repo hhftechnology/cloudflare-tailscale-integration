@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { writable, type Session, type State } from "../src/api";
+import {
+  writable,
+  type Session,
+  type State,
+  type UpdateStatus,
+} from "../src/api";
 
 const hostname = process.env.E2E_NODE_HOSTNAME ?? "studio";
 const target = process.env.E2E_TARGET ?? "http://hello:8080";
@@ -481,7 +486,7 @@ test("settings reports update status without modifying the deployment", async ({
     // Local release metadata fixture. Verify the normal, offline and
     // available states without sending requests to external providers.
     const installed = { ...status.installed, manager: "0.1.0" };
-    let report = {
+    let report: UpdateStatus = {
       ...status,
       disabled: false,
       verified: true,
@@ -492,8 +497,21 @@ test("settings reports update status without modifying the deployment", async ({
       project: "hhf-manager",
       tag: "latest",
     };
+    await page.route("**/api/v1/state", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), updates: report },
+      });
+    });
     await page.route("**/api/v1/updates", (route) =>
-      route.fulfill({ json: report }),
+      route.request().method() === "POST"
+        ? route.fulfill({ json: report })
+        : route.fallback(),
     );
     await page.reload();
     await expect(page.getByText("Up to date")).toBeVisible();
@@ -508,6 +526,12 @@ test("settings reports update status without modifying the deployment", async ({
         animations: "disabled",
       });
     }
+    report = { ...report, failure: "unavailable" };
+    await button("Check for updates").click();
+    await expect(
+      page.getByText("Showing the last verified results.", { exact: false }),
+    ).toBeVisible();
+    await expect(button("Copy commands")).toBeVisible();
     report = { ...report, verified: false };
     await button("Check for updates").click();
     await expect(page.getByText("Unable to verify")).toBeVisible();
@@ -515,6 +539,7 @@ test("settings reports update status without modifying the deployment", async ({
     report = {
       ...report,
       verified: true,
+      failure: undefined,
       latest: { ...installed, manager: "0.1.1" },
     };
     await button("Check for updates").click();
@@ -522,9 +547,13 @@ test("settings reports update status without modifying the deployment", async ({
     await expect(page.getByText("Update available")).toBeVisible();
     await button("View updates").click();
     await expect(button("Copy commands")).toBeVisible();
-  } else {
+  } else if (await button("Check for updates").isEnabled()) {
+    const check = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/v1/updates") && r.request().method() === "POST",
+    );
     await button("Check for updates").click();
-    await expect(button("Check for updates")).toBeEnabled();
+    expect((await check).ok()).toBe(true);
   }
   await logout(page);
 });
