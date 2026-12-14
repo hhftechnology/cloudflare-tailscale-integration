@@ -1,0 +1,433 @@
+import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { writable, type Session, type State } from "../src/api";
+
+const hostname = process.env.E2E_NODE_HOSTNAME ?? "studio";
+const target = process.env.E2E_TARGET ?? "http://hello:8080";
+const port = process.env.E2E_PORT ?? "8080";
+const key = process.env.E2E_AUTH_KEY;
+const token = process.env.E2E_SETUP_TOKEN;
+const password = process.env.E2E_PASSWORD ?? "";
+
+test.beforeEach(async ({ page, baseURL }) => {
+  if (!token || !password)
+    throw new Error(
+      "Set E2E_SETUP_TOKEN and E2E_PASSWORD for a clean disposable installation.",
+    );
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseURL
+      ? route.continue()
+      : route.abort(),
+  );
+});
+
+function controls(page: Page) {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const fill = (name: string, value: string) =>
+    page.getByLabel(name, { exact: true }).fill(value);
+  return { button, fill };
+}
+async function login(page: Page, name = "owner") {
+  const { button, fill } = controls(page);
+  await page.goto("/");
+  await fill("Username", name);
+  await fill("Password", password);
+  await button("Sign in").click();
+  await button("Services").click();
+  await expect(
+    page.getByRole("heading", { name: "Services", exact: true }),
+  ).toBeVisible();
+  return { button, fill };
+}
+async function logout(page: Page) {
+  const { button } = controls(page);
+  await button("Account").click();
+  await button("Sign out").click();
+  await expect(button("Sign in")).toBeVisible();
+  expect((await page.request.get("/api/v1/state")).status()).toBe(401);
+}
+async function state(page: Page): Promise<State> {
+  const response = await page.request.get("/api/v1/state");
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+async function post(page: Page, path: string, data: object) {
+  const session: Session = await (
+    await page.request.get("/api/v1/session")
+  ).json();
+  if (!session.csrf) throw new Error("Expected a signed-in session");
+  return page.request.post("/api/v1/" + path, {
+    data,
+    headers: { "X-CSRF-Token": session.csrf },
+  });
+}
+
+async function reviewAndApply(page: Page, expected: "success" | "partial") {
+  const { button } = controls(page);
+  const previous = (await state(page)).operations[0]?.id;
+  await button("Review changes").click();
+  await button("Apply changes").click();
+  await expect(
+    page.getByRole("heading", { name: "Operations", exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const op = (await state(page)).operations[0];
+        return op?.id === previous ? undefined : op?.status;
+      },
+      { timeout: 30000 },
+    )
+    .toBe(expected);
+  await expect(
+    page
+      .getByRole("article")
+      .first()
+      .getByText(expected === "success" ? "Success" : "Partial", {
+        exact: true,
+      })
+      .first(),
+  ).toBeVisible({ timeout: 12000 });
+}
+
+// One disposable installation, fresh browser context and sign-in per workflow.
+test("local setup, draft, review, apply and user provisioning", async ({
+  page,
+}) => {
+  const { button, fill } = controls(page);
+  if (!token) throw new Error("Missing setup token");
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Create the first admin" }),
+  ).toBeVisible();
+  await fill("Username", "owner");
+  await fill("Password", password);
+  await fill("Setup token", token);
+  await button("Create admin").click();
+  await button("Services").click();
+  await button("Add service").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await button("Add service").click();
+  await fill("Service name", "Studio library");
+  await fill("Destination", target);
+  await page
+    .getByRole("checkbox", { name: "Add a private Tailscale route" })
+    .click();
+  await fill("Identity name", "Studio");
+  await fill("Node hostname", hostname);
+  await fill("Private TCP port", port);
+  if (key) await fill("Tailscale auth key", key);
+  else
+    await page
+      .getByRole("checkbox", { name: "Enable connector on apply" })
+      .click();
+  await button("Save draft").click();
+  await button("View active").click();
+  await expect(page.getByText("No services yet")).toBeVisible();
+  await button("Edit draft").click();
+  await button("Review changes").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(target);
+  await expect(dialog).toContainText(hostname + ":" + port);
+  await button("Cancel").click();
+  await expect(
+    page.getByText("Saved edits stay inactive until applied."),
+  ).toBeVisible();
+  await button("Review changes").click();
+  await button("Apply changes").click();
+  await expect(
+    page.getByRole("heading", { name: "Operations", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Success", { exact: true }).first()).toBeVisible({
+    timeout: 30000,
+  });
+  await button("Services").click();
+  await expect(
+    page.getByText(hostname + ":" + port, { exact: true }),
+  ).toBeVisible();
+  await expect(button("Review changes")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(target, { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("1 service · 1 route · 1 connector"),
+  ).toBeVisible();
+  const audit = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  expect(audit.violations).toEqual([]);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(320);
+  await button("Light theme").click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  await button("Dark theme").click();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button("Users").click();
+  for (const name of ["viewer", "operator"]) {
+    await button("Add user").click();
+    await fill("Username", name);
+    await fill("Password", password);
+    if (name === "operator") {
+      await dialog.getByRole("combobox").click();
+      await page.getByRole("option", { name: "Operator", exact: true }).click();
+    }
+    await button("Create user").click();
+    await expect(
+      page.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+  }
+  await logout(page);
+});
+
+test("viewer can read logs, cannot write and loses access on logout", async ({
+  page,
+}) => {
+  const { button } = await login(page, "viewer");
+  await expect(button("Add route")).toHaveCount(0);
+  await expect(button("Users")).toHaveCount(0);
+  await button("Connectors").click();
+  await expect(button("Logs")).toBeVisible();
+  await expect(button("Restart")).toHaveCount(0);
+  await button("Logs").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const before = await state(page);
+  expect((await post(page, "draft", writable(before))).status()).toBe(403);
+  expect((await page.request.get("/api/v1/users")).status()).toBe(403);
+  expect((await state(page)).draft).toBeUndefined();
+  await logout(page);
+});
+
+test("operator can discard a changed private port but cannot change the destination", async ({
+  page,
+}) => {
+  const { button, fill } = await login(page, "operator");
+  await expect(button("Add route")).toBeVisible();
+  await expect(button("Add service")).toHaveCount(0);
+  const before = await state(page);
+  const newPort = port === "9090" ? "9091" : "9090";
+  await button("Edit route " + hostname + ":" + port).click();
+  await fill("Private TCP port", newPort);
+  await button("Save draft").click();
+  await expect(
+    page.getByText(hostname + ":" + newPort, { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await button("View active").click();
+  await expect(
+    page.getByText(hostname + ":" + port, { exact: true }),
+  ).toBeVisible();
+  await button("Discard").click();
+  await button("Discard draft").click();
+  await expect(button("Review changes")).toHaveCount(0);
+  const after = await state(page);
+  expect(after.draft).toBeUndefined();
+  expect(after.version).toBe(before.version);
+  expect(after.routes).toEqual(before.routes);
+  const denied = writable(before);
+  denied.services[0] = {
+    ...denied.services[0]!,
+    target: "http://otherapp:8081",
+  };
+  expect((await post(page, "draft", denied)).status()).toBe(403);
+  await button("Connectors").click();
+  await expect(button("Restart")).toBeVisible();
+  await expect(button("Stop")).toHaveCount(0);
+  await logout(page);
+});
+
+test("an account edit revokes a second browser session", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const { button } = await login(page);
+  await button("Users").click();
+  const other = await browser.newContext({ baseURL, serviceWorkers: "block" });
+  try {
+    await other.route("**/*", (route) =>
+      new URL(route.request().url()).origin === baseURL
+        ? route.continue()
+        : route.abort(),
+    );
+    const viewer = await other.newPage();
+    const controls = await login(viewer, "viewer");
+    await page
+      .getByRole("listitem")
+      .filter({
+        has: page.getByRole("heading", { name: "viewer", exact: true }),
+      })
+      .getByRole("button", { name: "Edit user" })
+      .click();
+    await button("Update user").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await controls.button("Refresh state").click();
+    await expect(controls.button("Sign in")).toBeVisible();
+    await expect(controls.button("Services")).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+  await logout(page);
+});
+
+test("configured services share private identities and stay searchable on mobile", async ({
+  page,
+}) => {
+  const { button } = await login(page);
+  const config = writable(await state(page));
+  // These local fixtures are saved, reviewed and applied by the real manager.
+  // Disabled identities ensure the targets never receive traffic.
+  config.connectors.push(
+    {
+      id: "home",
+      name: "Home",
+      hostname: "home",
+      kind: "tailscale",
+      enabled: false,
+    },
+    {
+      id: "office",
+      name: "Office",
+      hostname: "office",
+      kind: "tailscale",
+      enabled: false,
+    },
+  );
+  for (const [serviceId, name, port, connectorIds] of [
+    ["grafana", "Grafana", 3000, ["office"]],
+    ["photos", "Photos", 2283, ["home", "office"]],
+    ["media", "Media", 8096, ["home"]],
+  ] as const) {
+    config.services.push({
+      id: serviceId,
+      name,
+      target: "http://" + serviceId + ":" + port,
+    });
+    for (const connectorId of connectorIds)
+      config.routes.push({
+        id: connectorId + "-" + serviceId,
+        connectorId,
+        serviceId,
+        port,
+      });
+  }
+  expect((await post(page, "draft", config)).ok()).toBeTruthy();
+  await page.reload();
+  await reviewAndApply(page, "success");
+  await button("Services").click();
+  await page.reload();
+  await expect(
+    page.getByText("4 services · 5 routes · 3 connectors"),
+  ).toBeVisible();
+  await expect(page.getByText("Stopped", { exact: true })).toHaveCount(
+    key ? 4 : 5,
+  );
+  await expect(page.getByRole("article")).toHaveCount(4);
+  await page.evaluate(() => document.fonts.ready);
+  const search = page.getByRole("searchbox", { name: "Search services" });
+  const searchRect = await search.boundingBox();
+  const addRect = await button("Add service").boundingBox();
+  expect(Math.abs(searchRect!.y - addRect!.y)).toBeLessThan(8);
+  await page.screenshot({ path: "test-results/services.png", fullPage: true });
+  await button("Dashboard").click();
+  await expect(
+    page.getByRole("heading", { name: "Connection health" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("contentinfo")
+      .getByRole("link", { name: "Source on GitHub" }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/hhftechnology/cloudflare-tailscale-integration",
+  );
+  await expect(page.getByRole("contentinfo")).toContainText("v0.1.0-dev");
+  await button("Collapse sidebar").click();
+  await button("Expand sidebar").click();
+  await page.setViewportSize({ width: 1440, height: 1200 });
+  await page.screenshot({ path: "test-results/dashboard.png", fullPage: true });
+  expect(
+    (
+      await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze()
+    ).violations,
+  ).toEqual([]);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(320);
+  await button("Explore Routes").click();
+  await search.fill("office:2283");
+  await expect(page.getByRole("article")).toHaveCount(1);
+  await expect(
+    page.getByRole("heading", { name: "Photos", exact: true }),
+  ).toBeVisible();
+  await search.clear();
+  await expect(page.getByRole("article")).toHaveCount(4);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(320);
+  await button("Light theme").click();
+  await button("Edit route home:2283").click();
+  await expect(
+    page.getByLabel("Private TCP port", { exact: true }),
+  ).toHaveValue("2283");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeInViewport();
+  await expect
+    .poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await button("Dark theme").click();
+  await logout(page);
+});
+
+test("retry preserves successful results when a new identity lacks an enrollment key", async ({
+  page,
+}) => {
+  const { button, fill } = await login(page);
+  await button("Connectors").click();
+  await button("Add connector").click();
+  await fill("Connector name", "Unenrolled");
+  await fill("Node hostname", "missing-key");
+  // The Go runtime refuses fresh state without an auth key before starting tsnet.
+  await button("Save draft").click();
+  await reviewAndApply(page, "partial");
+  const initial = (await state(page)).operations[0]!;
+  await expect(
+    page
+      .getByText("supply an enrollment key for a new identity", { exact: true })
+      .first(),
+  ).toBeVisible();
+  const successes = initial.results.filter((r) => r.status === "success");
+  expect(successes.length).toBeGreaterThan(0);
+  await button("Retry outstanding").click();
+  const request = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/operations/" + initial.id + "/retry") &&
+      r.request().method() === "POST",
+  );
+  await button("Retry").click();
+  expect((await request).ok()).toBeTruthy();
+  await expect
+    .poll(async () => (await state(page)).operations[0]?.status)
+    .toBe("partial");
+  const latest = (await state(page)).operations[0]!;
+  expect(latest.id).toBe(initial.id);
+  expect(latest.results.filter((r) => r.status === "success")).toEqual(
+    successes,
+  );
+  await button("Connectors").click();
+  await button("Remove Unenrolled").click();
+  await button("Remove from draft").click();
+  await reviewAndApply(page, "success");
+  expect(
+    (await state(page)).connectors.some((c) => c.name === "Unenrolled"),
+  ).toBe(false);
+  await logout(page);
+});

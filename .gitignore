@@ -1,0 +1,14 @@
+.superpowers/
+node_modules/
+web/dist/
+.env
+.env.local
+*.db*
+coverage/
+test-results/
+playwright-report/
+bin/
+.local/
+*.key
+*.pem
+*.log

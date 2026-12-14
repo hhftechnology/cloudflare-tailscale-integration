@@ -1,0 +1,988 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Activity,
+  LayoutDashboard,
+  PanelLeft,
+  Boxes,
+  Cable,
+  Cloud,
+  CloudDownload,
+  FileDiff,
+  Globe,
+  KeyRound,
+  Lock,
+  Logs,
+  Moon,
+  Network,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Server,
+  Square,
+  Sun,
+  Trash2,
+  UserRound,
+  Users,
+} from "lucide-react";
+import {
+  client,
+  errorText,
+  provider,
+  writable,
+  type Api,
+  type Draft,
+  type Route,
+  type Service,
+  type Session,
+  type State,
+  type User,
+} from "./api";
+import { Account, EditUser, SignIn } from "./Account";
+import { InputGroup } from "../yads/components/Input";
+import {
+  eligible,
+  ServiceEditor,
+  ConnectorEditor,
+  RouteEditor,
+} from "./editors";
+import { endpoint, ImportTunnel, Review } from "./Review";
+import { Badge, Banner, Brand, Button, Dialog, Form, Status } from "./ui";
+
+import { Overview, ProjectLinks, Footer } from "./Overview";
+
+export function App() {
+  const [session, setSession] = useState<Session>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    client()
+      .get("/session")
+      .then(setSession)
+      .catch((e) => setError(errorText(e)));
+  }, []);
+  const api = useMemo(
+    () =>
+      client(session?.csrf, () =>
+        setSession({ setup: false, oidc: !!session?.oidc }),
+      ),
+    [session?.csrf, session?.oidc],
+  );
+  if (error)
+    return (
+      <main className="gate">
+        <Banner
+          type="danger"
+          title={error}
+          action={<Button onClick={() => location.reload()}>Retry</Button>}
+        />
+      </main>
+    );
+  if (!session)
+    return (
+      <main className="gate" role="status">
+        Connecting to the manager…
+      </main>
+    );
+  if (!session.user) return <SignIn session={session} done={setSession} />;
+  return (
+    <Dashboard
+      api={api}
+      user={session.user}
+      logout={() => setSession({ setup: false, oidc: session.oidc })}
+      enrolled={() =>
+        setSession({ ...session, user: { ...session.user!, totp: true } })
+      }
+    />
+  );
+}
+type DashboardProps = {
+  api: Api;
+  user: User;
+  logout: () => void;
+  enrolled: () => void;
+};
+const tabs = {
+  Dashboard: LayoutDashboard,
+  Services: Boxes,
+  Connectors: Cable,
+  Operations: Activity,
+  Users,
+};
+type Page = keyof typeof tabs;
+type Modal = { title: string; content: ReactNode };
+
+function count(value: number, label: string) {
+  return value + " " + label + (value === 1 ? "" : "s");
+}
+
+function Empty({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="empty stack">
+      <div className="schematic" aria-hidden="true">
+        <Network />
+        <span />
+        <Server />
+        <span />
+        <Cloud />
+      </div>
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
+function EditButtons({
+  edit,
+  remove,
+  name,
+}: {
+  edit: () => void;
+  remove: () => void;
+  name: string;
+}) {
+  return (
+    <div className="line tight">
+      <Button
+        appearance="ghost"
+        aria-label={"Edit " + name}
+        startIcon={Pencil}
+        onClick={edit}
+      />
+      <Button
+        appearance="ghost"
+        aria-label={"Remove " + name}
+        startIcon={Trash2}
+        onClick={remove}
+      />
+    </div>
+  );
+}
+
+export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
+  const [state, setState] = useState<State>();
+  const [users, setUsers] = useState<User[]>([]);
+  const [page, setPage] = useState<Page>(() => {
+    const current = location.hash.slice(1) as Page;
+    return Object.hasOwn(tabs, current) &&
+      (current !== "Users" || user.role === "admin")
+      ? current
+      : "Dashboard";
+  });
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    history.replaceState(null, "", "#" + page);
+  }, [page]);
+  const [modal, setModal] = useState<Modal>();
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false),
+    [actionError, setActionError] = useState("");
+  const [activeView, setActiveView] = useState(false);
+  const [search, setSearch] = useState("");
+  const [dark, setDark] = useState(
+    () => localStorage.getItem("theme") !== "light",
+  );
+  const generation = useRef(0);
+  const admin = user.role === "admin",
+    edit = admin || user.role === "operator";
+  const draft = edit ? state?.draft : undefined;
+  const editing = !!draft && !activeView;
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.setItem("theme", dark ? "dark" : "light");
+  }, [dark]);
+  async function refresh() {
+    const stamp = ++generation.current;
+    try {
+      const [s, list] = await Promise.all([
+        api.get("/state"),
+        page === "Users" && admin ? api.get("/users") : undefined,
+      ]);
+      if (stamp !== generation.current) return;
+      setState(s);
+      if (list) setUsers(list.users ?? []);
+      setError("");
+    } catch (e) {
+      if (stamp === generation.current) setError(errorText(e));
+    }
+  }
+  useEffect(() => {
+    if (modal || pending) return;
+    void refresh();
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) void refresh();
+      },
+      page === "Operations" ? 3000 : 12000,
+    );
+    return () => {
+      clearInterval(timer);
+      generation.current++;
+    };
+  }, [page, modal, api, pending]);
+  function navigate(target: Page) {
+    setPage(target);
+    setSearch("");
+  }
+  const close = () => setModal(undefined);
+  function finish(target?: Page) {
+    close();
+    setActiveView(false);
+    setSearch("");
+    if (target) setPage(target);
+  }
+  function show(title: string, content: ReactNode) {
+    setModal({ title, content });
+  }
+  async function query(action: () => Promise<void>) {
+    if (pending) return;
+    setPending(true);
+    setActionError("");
+    try {
+      await action();
+    } catch (e) {
+      setActionError(errorText(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  function confirm(
+    title: string,
+    message: ReactNode,
+    submit: string,
+    action: () => Promise<unknown>,
+    destructive = false,
+  ) {
+    show(
+      title,
+      <Form
+        submit={submit}
+        cancel={close}
+        destructive={destructive}
+        action={async () => {
+          await action();
+          finish();
+        }}
+      >
+        {message}
+      </Form>,
+    );
+  }
+  const config = editing ? draft : state;
+  const actions = edit && (!draft || editing);
+  async function save(config: Draft) {
+    await api.post("/draft", writable(config));
+    finish();
+  }
+  function content(config: Draft, state: State) {
+    const editor = { config, save, cancel: close };
+    function remove(
+      type: "services" | "connectors" | "routes",
+      id: string,
+      name: string,
+    ) {
+      const routes = config.routes.filter(
+        (r) => r.id !== id && r.serviceId !== id && r.connectorId !== id,
+      );
+      const count = config.routes.length - routes.length;
+      confirm(
+        "Remove " + name + "?",
+        <p>
+          {count} {count === 1 ? "route" : "routes"} will be removed on apply.
+          The active configuration stays unchanged until review.
+        </p>,
+        "Remove from draft",
+        () =>
+          save({
+            ...config,
+            [type]: config[type].filter((item) => item.id !== id),
+            routes,
+          }),
+        true,
+      );
+    }
+    function routeEditor(service: Service, item?: Route) {
+      show(
+        item ? "Edit route" : "Add route",
+        <RouteEditor
+          {...editor}
+          api={api}
+          admin={admin}
+          item={item}
+          service={service}
+        />,
+      );
+    }
+    function routeRow(service: Service, r: Route) {
+      const connector = config.connectors.find((c) => c.id === r.connectorId);
+      const cloud = connector?.kind === "cloudflare";
+      const access = r.access;
+      const name = endpoint(config, r);
+      return (
+        <li className="row route" key={r.id}>
+          <div className="line">
+            <span className="port">{cloud ? <Cloud /> : <Network />}</span>
+            <div className="line connector-name">
+              <strong>{connector?.name}</strong>
+              <span className="subtle">
+                {connector && provider[connector.kind]}
+              </span>
+            </div>
+          </div>
+          <div>
+            <code>{name}</code>
+            {r.error && <p className="problem">{r.error}</p>}
+          </div>
+          <div>
+            <Badge
+              color={access === "public" ? "orange" : cloud ? "blue" : "indigo"}
+              startIcon={
+                access === "public"
+                  ? Globe
+                  : access === "protected"
+                    ? KeyRound
+                    : Lock
+              }
+            >
+              {access === "public"
+                ? "Public"
+                : access === "protected"
+                  ? "Access"
+                  : "Private"}
+            </Badge>
+          </div>
+          <div>
+            <Status value={editing ? "draft" : r.status} />
+          </div>
+          {actions && (admin || !cloud) && (
+            <EditButtons
+              name={"route " + name}
+              edit={() => routeEditor(service, r)}
+              remove={() => remove("routes", r.id, "route " + name)}
+            />
+          )}
+        </li>
+      );
+    }
+    function servicePanel(s: Service) {
+      const routes = config.routes.filter((r) => r.serviceId === s.id);
+      const connectors = eligible(config, s, admin);
+      return (
+        <article className="panel service" key={s.id}>
+          <div className="bar panel-head service-head">
+            <div className="line">
+              <span className="tile">
+                <Server size={20} />
+              </span>
+              <h2>{s.name}</h2>
+            </div>
+            <code className="subtle">{s.target}</code>
+            <div className="line">
+              {actions && connectors.length > 0 && (
+                <Button
+                  startIcon={Plus}
+                  appearance="secondary"
+                  onClick={() => routeEditor(s)}
+                >
+                  Add route
+                </Button>
+              )}
+              {actions && admin && (
+                <EditButtons
+                  name={s.name}
+                  edit={() =>
+                    show("Edit service", <ServiceEditor {...editor} item={s} />)
+                  }
+                  remove={() => remove("services", s.id, s.name)}
+                />
+              )}
+            </div>
+          </div>
+          {routes.length > 0 ? (
+            <ul aria-label={s.name + " routes"}>
+              {routes.map((r) => routeRow(s, r))}
+            </ul>
+          ) : (
+            <div className="row line subtle">
+              No routes assigned.
+              {!connectors.length && actions && admin && (
+                <Button
+                  appearance="ghost"
+                  startIcon={Cable}
+                  onClick={() => navigate("Connectors")}
+                >
+                  Set up a connector
+                </Button>
+              )}
+            </div>
+          )}
+        </article>
+      );
+    }
+    if (page === "Dashboard")
+      return <Overview state={state} navigate={navigate} />;
+    if (page === "Services") {
+      const q = search.trim().toLowerCase();
+      const services = config.services.filter((s) =>
+        [
+          s.name,
+          s.target,
+          ...config.routes
+            .filter((r) => r.serviceId === s.id)
+            .map((r) => endpoint(config, r)),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      );
+      return (
+        <>
+          <div className="bar heading services-heading">
+            <div>
+              <p className="subtle">
+                {count(config.services.length, "service")} ·{" "}
+                {count(config.routes.length, "route")} ·{" "}
+                {count(config.connectors.length, "connector")}
+              </p>
+            </div>
+            <div className="line service-actions">
+              {config.services.length > 0 && (
+                <div className="search-box">
+                  <InputGroup>
+                    <InputGroup.Addon align="inline-start" icon={Search} />
+                    <InputGroup.Input
+                      type="search"
+                      placeholder="Search services or hosts"
+                      aria-label="Search services"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </InputGroup>
+                </div>
+              )}
+              {admin && !draft && state.version === 0 && (
+                <Button
+                  appearance="secondary"
+                  startIcon={CloudDownload}
+                  onClick={() =>
+                    confirm(
+                      "Import legacy settings?",
+                      <p>
+                        Read deployment settings into a one-time draft. Review
+                        the destination and forwarded ports before applying.
+                      </p>,
+                      "Import draft",
+                      () => api.post("/legacy", {}),
+                    )
+                  }
+                >
+                  Import legacy settings
+                </Button>
+              )}
+              {actions && admin && (
+                <Button
+                  startIcon={Plus}
+                  onClick={() =>
+                    show("Add service", <ServiceEditor {...editor} />)
+                  }
+                >
+                  Add service
+                </Button>
+              )}
+            </div>
+          </div>
+          {!config.services.length ? (
+            <Empty title="No services yet">
+              <p>
+                {admin
+                  ? "Add an app destination, then choose which connections can reach it."
+                  : "An admin can add an app destination here."}
+              </p>
+            </Empty>
+          ) : services.length ? (
+            services.map(servicePanel)
+          ) : (
+            <Empty title="No matching services">
+              <Button appearance="secondary" onClick={() => setSearch("")}>
+                Clear search
+              </Button>
+            </Empty>
+          )}
+        </>
+      );
+    }
+    if (page === "Connectors")
+      return (
+        <>
+          <div className="bar heading">
+            {actions && admin && (
+              <Button
+                startIcon={Plus}
+                onClick={() =>
+                  show("Add connector", <ConnectorEditor {...editor} />)
+                }
+              >
+                Add connector
+              </Button>
+            )}
+          </div>
+          {!config.connectors.length && (
+            <Empty title="No connectors yet">
+              <p>
+                Connect a Tailscale identity or a Cloudflare tunnel to start
+                routing.
+              </p>
+            </Empty>
+          )}
+          {config.connectors.map((c) => {
+            const cloud = c.kind === "cloudflare";
+            const live = state.connectors.find((x) => x.id === c.id);
+            const linked = state.routes.filter((r) => r.connectorId === c.id);
+            function lifecycle(action: "start" | "stop" | "restart") {
+              const verb = action[0]!.toUpperCase() + action.slice(1);
+              confirm(
+                verb + " " + c.name + "?",
+                <>
+                  <p>
+                    This acts on the running connector immediately.{" "}
+                    {linked.length} routes may be interrupted.
+                  </p>
+                  {linked.map((r) => (
+                    <p key={r.id}>
+                      {state.services.find((s) => s.id === r.serviceId)?.name} ·{" "}
+                      <code>{endpoint(state, r)}</code>
+                    </p>
+                  ))}
+                </>,
+                verb,
+                () =>
+                  api.post(
+                    ("/connectors/{id}/" +
+                      action) as `/connectors/{id}/${typeof action}`,
+                    {},
+                    c.id,
+                  ),
+                action === "stop",
+              );
+            }
+            return (
+              <article key={c.id} className="panel">
+                <div className="bar panel-head">
+                  <div className="line">
+                    <span className="tile">
+                      {cloud ? <Cloud /> : <Network />}
+                    </span>
+                    <div>
+                      <h2>{c.name}</h2>
+                      <p className="subtle">
+                        {provider[c.kind]} ·{" "}
+                        {cloud
+                          ? c.mode === "managed"
+                            ? "Managed here"
+                            : "Managed in Cloudflare"
+                          : c.hostname}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="line">
+                    <span>Desired · {c.enabled ? "Enabled" : "Disabled"}</span>
+                    <Status
+                      value={live?.status ?? (editing ? "draft" : "unknown")}
+                    />
+                    {admin && actions && (
+                      <EditButtons
+                        name={c.name}
+                        edit={() =>
+                          show(
+                            "Edit connector",
+                            <ConnectorEditor {...editor} item={c} />,
+                          )
+                        }
+                        remove={() => remove("connectors", c.id, c.name)}
+                      />
+                    )}
+                  </div>
+                </div>
+                {live?.error && <div className="row problem">{live.error}</div>}
+                {live?.authURL && /^https:\/\//.test(live.authURL) && admin && (
+                  <a
+                    className="row"
+                    href={live.authURL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Authenticate Tailscale identity
+                  </a>
+                )}
+                {live && (
+                  <div className="row line">
+                    <Button
+                      appearance="secondary"
+                      startIcon={Logs}
+                      disabled={pending}
+                      onClick={() =>
+                        query(async () => {
+                          const { logs } = await api.get(
+                            "/connectors/{id}/logs",
+                            c.id,
+                          );
+                          show(
+                            c.name + " logs",
+                            <pre>
+                              {logs?.join("\n") || "No log entries yet."}
+                            </pre>,
+                          );
+                        })
+                      }
+                    >
+                      Logs
+                    </Button>
+                    {admin && !editing && (
+                      <>
+                        <Button
+                          appearance="ghost"
+                          startIcon={Play}
+                          disabled={!live.enabled || live.status === "active"}
+                          onClick={() => lifecycle("start")}
+                        >
+                          Start
+                        </Button>
+                        <Button
+                          appearance="ghost"
+                          startIcon={Square}
+                          disabled={live.status === "stopped"}
+                          onClick={() => lifecycle("stop")}
+                        >
+                          Stop
+                        </Button>
+                      </>
+                    )}
+                    {edit && !editing && (
+                      <Button
+                        appearance="ghost"
+                        startIcon={RotateCw}
+                        disabled={!live.enabled || live.status === "stopped"}
+                        onClick={() => lifecycle("restart")}
+                      >
+                        Restart
+                      </Button>
+                    )}
+                    {cloud && admin && c.mode === "external" && !draft && (
+                      <Button
+                        appearance="secondary"
+                        startIcon={CloudDownload}
+                        disabled={pending}
+                        onClick={() =>
+                          query(async () => {
+                            const snapshot = await api.post(
+                              "/connectors/{id}/import",
+                              {},
+                              c.id,
+                            );
+                            show(
+                              "Review tunnel import",
+                              <ImportTunnel
+                                api={api}
+                                id={c.id}
+                                snapshot={snapshot}
+                                done={finish}
+                                cancel={close}
+                              />,
+                            );
+                          })
+                        }
+                      >
+                        Preview import
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </>
+      );
+    if (page === "Operations")
+      return (
+        <>
+          {!state.operations?.length && (
+            <Empty title="No operations yet">
+              <p>After you apply changes, each result appears here.</p>
+            </Empty>
+          )}
+          {state.operations?.map((op) => (
+            <article className="panel" key={op.id}>
+              <div className="bar panel-head">
+                <div className="line">
+                  <Status value={op.status} />
+                  <time>{new Date(op.createdAt).toLocaleString()}</time>
+                </div>
+                {edit &&
+                  op === state.operations[0] &&
+                  ["failed", "partial", "interrupted", "uncertain"].includes(
+                    op.status,
+                  ) && (
+                    <Button
+                      appearance="secondary"
+                      startIcon={RotateCw}
+                      onClick={() =>
+                        confirm(
+                          "Retry outstanding changes?",
+                          <p>Completed routes will be left in place.</p>,
+                          "Retry",
+                          () => api.post("/operations/{id}/retry", {}, op.id),
+                        )
+                      }
+                    >
+                      Retry outstanding
+                    </Button>
+                  )}
+              </div>
+              <ul>
+                {op.results?.map((result, i) => (
+                  <li className="row bar" key={i}>
+                    <div>
+                      <strong>{result.name}</strong>
+                      {result.error && (
+                        <p className="problem">{result.error}</p>
+                      )}
+                    </div>
+                    <Status value={result.status} />
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </>
+      );
+    function editUser(account?: User) {
+      show(
+        account ? "Edit user" : "Add user",
+        <EditUser
+          api={api}
+          user={account}
+          cancel={close}
+          done={async () => (account?.id === user.id ? logout() : finish())}
+        />,
+      );
+    }
+    return (
+      <>
+        <div className="bar heading">
+          <Button startIcon={Plus} onClick={() => editUser()}>
+            Add user
+          </Button>
+        </div>
+        <ul className="panel">
+          {users.map((u) => (
+            <li className="bar row" key={u.id}>
+              <div>
+                <h2>{u.username}</h2>
+                <p className="subtle">
+                  {u.oidc
+                    ? "OpenID Connect"
+                    : u.totp
+                      ? "Local · Two-step verification"
+                      : "Local"}
+                </p>
+              </div>
+              <div className="line">
+                <Badge color={u.role === "pending" ? "amber" : "neutral"}>
+                  {u.role}
+                </Badge>
+                <Button appearance="secondary" onClick={() => editUser(u)}>
+                  Edit user
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </>
+    );
+  }
+  return (
+    <>
+      <div className={collapsed ? "shell collapsed" : "shell"}>
+        <aside>
+          <div className="bar rail-head">
+            <Brand />
+            <Button
+              className="rail-toggle"
+              appearance="ghost"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              startIcon={PanelLeft}
+              onClick={() => setCollapsed(!collapsed)}
+            />
+          </div>
+          <nav aria-label="Dashboard">
+            {(Object.keys(tabs) as Page[]).map(
+              (name) =>
+                (admin || name !== "Users") && (
+                  <button
+                    key={name}
+                    aria-label={name}
+                    title={name}
+                    aria-current={page === name ? "page" : undefined}
+                    onClick={() => navigate(name)}
+                  >
+                    {(() => {
+                      const Icon = tabs[name];
+                      return <Icon size={16} />;
+                    })()}
+                    <span>{name}</span>
+                  </button>
+                ),
+            )}
+          </nav>
+          <div className="rail-bottom">
+            <p className="subtle">Project</p>
+            <ProjectLinks sidebar />
+          </div>
+          <button
+            className="mode"
+            aria-label={dark ? "Light theme" : "Dark theme"}
+            onClick={() => setDark(!dark)}
+          >
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+            <span>{dark ? "Light mode" : "Dark mode"}</span>
+          </button>
+        </aside>
+        <div className="workspace">
+          <header className="bar">
+            <h1>{page}</h1>
+            <div className="line tight tools">
+              <Button
+                appearance="ghost"
+                aria-label="Refresh state"
+                startIcon={RefreshCw}
+                onClick={() => void refresh()}
+              />
+
+              <Button
+                aria-label="Account"
+                appearance="secondary"
+                startIcon={UserRound}
+                onClick={() =>
+                  show(
+                    "Account",
+                    <Account
+                      api={api}
+                      user={user}
+                      logout={logout}
+                      enrolled={enrolled}
+                      close={close}
+                    />,
+                  )
+                }
+              >
+                <span className="username">{user.username}</span>
+              </Button>
+            </div>
+          </header>
+          <main className="stack">
+            {error && (
+              <Banner
+                type="danger"
+                title={error}
+                onDismiss={() => setError("")}
+              />
+            )}
+            {actionError && (
+              <Banner
+                type="danger"
+                title={actionError}
+                onDismiss={() => setActionError("")}
+              />
+            )}
+            {pending && <p role="status">Fetching details…</p>}
+            {state && draft && (
+              <div className="bar draft">
+                <div>
+                  <strong>
+                    {editing ? "Draft" : "Active configuration"} · Version{" "}
+                    {config?.version}
+                  </strong>
+                  <p>Saved edits stay inactive until applied.</p>
+                </div>
+                <div className="line">
+                  <Button
+                    appearance="ghost"
+                    onClick={() => setActiveView(!activeView)}
+                  >
+                    {editing ? "View active" : "Edit draft"}
+                  </Button>
+                  <Button
+                    appearance="secondary"
+                    onClick={() =>
+                      confirm(
+                        "Discard draft?",
+                        <p>
+                          This permanently discards all your saved edits. Active
+                          routes stay unchanged.
+                        </p>,
+                        "Discard draft",
+                        () => api.post("/drafts/{id}/discard", {}, draft.id),
+                        true,
+                      )
+                    }
+                  >
+                    Discard
+                  </Button>
+                  <Button
+                    disabled={pending}
+                    startIcon={FileDiff}
+                    onClick={() =>
+                      query(async () => {
+                        const review = await api.post(
+                          "/drafts/{id}/preview",
+                          {},
+                          draft.id,
+                        );
+                        show(
+                          "Review changes",
+                          <Review
+                            api={api}
+                            admin={admin}
+                            active={state}
+                            draft={draft}
+                            review={review}
+                            done={() => finish("Operations")}
+                            cancel={close}
+                          />,
+                        );
+                      })
+                    }
+                  >
+                    Review changes
+                  </Button>
+                </div>
+              </div>
+            )}
+            {config && state
+              ? content(config, state)
+              : !error && <p role="status">Loading configuration…</p>}
+          </main>
+          <Footer />
+        </div>
+      </div>
+      {modal && (
+        <Dialog
+          open
+          disablePointerDismissal
+          onOpenChange={(open) => {
+            if (!open) close();
+          }}
+        >
+          <Dialog.Popup>
+            <div className="bar">
+              <Dialog.Title>{modal.title}</Dialog.Title>
+              <Dialog.Close />
+            </div>
+            <Dialog.Body>{modal.content}</Dialog.Body>
+          </Dialog.Popup>
+        </Dialog>
+      )}
+    </>
+  );
+}

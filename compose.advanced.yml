@@ -1,0 +1,31 @@
+# Optional overlay. The agent has Docker authority on this host.
+services:
+  manager:
+    environment:
+      CTI_AGENT_SOCKET: /run/control/agent.sock
+    volumes:
+      - agent-control:/run/control:ro
+    depends_on:
+      agent:
+        condition: service_started
+  agent:
+    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-dev}-agent
+    build:
+      context: .
+      target: agent
+    environment:
+      CTI_WORKER_IMAGE: ${CTI_WORKER_IMAGE:?Set the pinned local worker image ID}
+      CTI_WORKER_NETWORK: ${CTI_WORKER_NETWORK:?Set the dedicated application bridge}
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    group_add: ["${CTI_DOCKER_GID:?Set the Docker socket group ID}"]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agent-data:/data
+      - agent-control:/run/control
+volumes:
+  agent-data:
+  agent-control:

@@ -1,50 +1,30 @@
-# docker-compose.example.yml
-# Example showing how to use different configurations
-version: '3.8'
-
+# Copy to compose.yaml. Create the two secret files before starting.
 services:
-  # Example with both services
-  full-secure:
+  manager:
+    image: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}:${CTI_TAG:-dev}
     build:
       context: .
-      args:
-        INSTALL_CLOUDFLARE: "true"
-        INSTALL_TAILSCALE: "true"
-    environment:
-      - ENABLE_CLOUDFLARE=true
-      - ENABLE_TAILSCALE=true
-      - CLOUDFLARED_TOKEN=${CLOUDFLARED_TOKEN}
-      - TAILSCALE_AUTHKEY=${TAILSCALE_AUTHKEY}
-      - SERVICE_PORT=8080
-    cap_add:
-      - NET_ADMIN
+      target: manager
+    ports:
+      - "127.0.0.1:${CTI_PORT:-8080}:8080"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /run/cti:uid=65532,gid=65532,mode=0700,size=8m,noexec,nosuid
+      - /tmp:uid=65532,gid=65532,mode=0700,size=16m,noexec,nosuid
     volumes:
-      - /dev/net/tun:/dev/net/tun
-
-  # Example with only Cloudflare
-  cloudflare-only:
-    build:
-      context: .
-      args:
-        INSTALL_CLOUDFLARE: "true"
-        INSTALL_TAILSCALE: "false"
+      - manager-data:/data
+    secrets: [master_key, setup_token]
     environment:
-      - ENABLE_CLOUDFLARE=true
-      - CLOUDFLARED_TOKEN=${CLOUDFLARED_TOKEN}
-      - SERVICE_PORT=8080
-
-  # Example with only Tailscale
-  tailscale-only:
-    build:
-      context: .
-      args:
-        INSTALL_CLOUDFLARE: "false"
-        INSTALL_TAILSCALE: "true"
-    environment:
-      - ENABLE_TAILSCALE=true
-      - TAILSCALE_AUTHKEY=${TAILSCALE_AUTHKEY}
-      - SERVICE_PORT=8080
-    cap_add:
-      - NET_ADMIN
-    volumes:
-      - /dev/net/tun:/dev/net/tun
+      CTI_MASTER_KEY_FILE: /run/secrets/master_key
+      CTI_SETUP_TOKEN_FILE: /run/secrets/setup_token
+    stop_grace_period: 30s
+volumes:
+  manager-data:
+secrets:
+  master_key:
+    file: ./.local/master_key
+  setup_token:
+    file: ./.local/setup_token

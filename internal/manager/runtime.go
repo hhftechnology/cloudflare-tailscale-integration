@@ -1,0 +1,377 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"tailscale.com/tsnet"
+)
+
+type worker interface {
+	Set(context.Context, Connector, Config, bool) error
+	Status(string) string
+}
+type instance struct {
+	settings Connector
+	node     *tsnet.Server
+	ports    map[int]binding
+	stop     func()
+}
+type binding struct {
+	target string
+	stop   func()
+}
+type Runtime struct {
+	dial       func(context.Context, string, string) (net.Conn, error)
+	controlURL func(string) string
+	dir        string
+	actions    sync.Mutex
+	nodes      map[string]*instance
+	mu         sync.RWMutex
+	states     map[string]string
+	logs       map[string][]string
+	worker     worker
+}
+
+func NewRuntime(dir string) *Runtime {
+	return &Runtime{dir: dir, worker: NewWorker(), dial: (&net.Dialer{Timeout: 10 * time.Second, ControlContext: guardDial}).DialContext, controlURL: func(string) string { return os.Getenv("CTI_TS_CONTROL_URL") }, nodes: map[string]*instance{}, states: map[string]string{}, logs: map[string][]string{}}
+}
+func (r *Runtime) event(id, state, msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if state != "" {
+		r.states[id] = state
+	}
+	if msg == "" {
+		return
+	}
+	logs := append(r.logs[id], time.Now().UTC().Format(time.RFC3339)+" "+msg)
+	if len(logs) > 100 {
+		logs = logs[len(logs)-100:]
+	}
+	r.logs[id] = logs
+}
+func (r *Runtime) Logs(id string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string{}, r.logs[id]...)
+}
+func (r *Runtime) Status(id string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if s := r.states[id]; s != "" {
+		return s
+	}
+	return "stopped"
+}
+func (r *Runtime) Close() {
+	r.actions.Lock()
+	defer r.actions.Unlock()
+	for id, n := range r.nodes {
+		n.stop()
+		delete(r.nodes, id)
+	}
+}
+
+func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) (err error) {
+	r.actions.Lock()
+	defer r.actions.Unlock()
+	defer func() {
+		if err != nil {
+			r.event(x.ID, "failed", err.Error())
+		}
+	}()
+	if x.Kind == "advanced" {
+		if r.worker == nil {
+			return errors.New("restricted agent is not configured")
+		}
+		if err = r.worker.Set(ctx, x, c, restart); err != nil {
+			return err
+		}
+		r.event(x.ID, r.worker.Status(x.ID), "Agent verified worker state")
+		return nil
+	}
+	old := r.nodes[x.ID]
+	if old != nil && (old.settings != x || restart || !x.Enabled || old.node == nil && r.Status(x.ID) != "active") {
+		old.stop()
+		delete(r.nodes, x.ID)
+		old = nil
+	}
+	if !x.Enabled {
+		r.event(x.ID, "stopped", "Stopped")
+		return nil
+	}
+	if old != nil && old.node == nil {
+		return nil
+	}
+	if old == nil {
+		r.event(x.ID, "connecting", "Starting "+x.Kind+" connector")
+		if x.Kind == "cloudflare" {
+			return r.tunnel(ctx, x)
+		}
+		node, err := r.startNode(ctx, x)
+		if err != nil {
+			return err
+		}
+		old = &instance{settings: x, node: node, ports: map[int]binding{}}
+		instancePorts := old.ports
+		old.stop = func() {
+			for _, b := range instancePorts {
+				b.stop()
+			}
+			node.Close()
+		}
+		r.nodes[x.ID] = old
+	}
+	wanted := map[int]string{}
+	for _, rt := range c.bindings(x.ID) {
+		addr, e := destination(c.service(rt.ServiceID).Target)
+		if e != nil {
+			return e
+		}
+		wanted[rt.Port] = addr
+	}
+	for p, b := range old.ports {
+		if wanted[p] != b.target {
+			b.stop()
+			delete(old.ports, p)
+		}
+	}
+	for p, target := range wanted {
+		if _, ok := old.ports[p]; ok {
+			continue
+		}
+		ln, e := old.node.Listen("tcp", ":"+strconv.Itoa(p))
+		if e != nil {
+			return fmt.Errorf("cannot listen on port %d", p)
+		}
+		link, cancel := context.WithCancel(context.Background())
+		old.ports[p] = binding{target, func() { cancel(); ln.Close() }}
+		go serveTCP(link, ln, target, r.dial, func() { r.event(x.ID, "", "Destination unavailable") })
+	}
+	r.event(x.ID, "active", fmt.Sprintf("Serving %d private listeners", len(wanted)))
+	return nil
+}
+
+func (r *Runtime) startNode(ctx context.Context, x Connector) (*tsnet.Server, error) {
+	dir := filepath.Join(r.dir, "nodes", x.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, errors.New("node state unavailable")
+	}
+	if x.AuthKey == "" {
+		if _, err := os.Stat(filepath.Join(dir, "tailscaled.state")); err != nil {
+			return nil, errors.New("supply an enrollment key for a new identity")
+		}
+	}
+	silence := func(string, ...any) {}
+	n := &tsnet.Server{Dir: dir, Hostname: x.Hostname, AuthKey: x.AuthKey, Logf: silence, UserLogf: silence, ControlURL: r.controlURL(x.ID)}
+	deadline, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	status, err := n.Up(deadline)
+	if err != nil || status.CurrentTailnet == nil {
+		n.Close()
+		return nil, errors.New("Tailscale enrollment failed or timed out")
+	}
+	path := filepath.Join(dir, "tailnet")
+	key := status.CurrentTailnet.MagicDNSSuffix
+	if saved, e := os.ReadFile(path); e == nil {
+		if string(saved) != key {
+			n.Close()
+			return nil, errors.New("unexpected tailnet; review enrollment")
+		}
+	} else if !os.IsNotExist(e) || os.WriteFile(path, []byte(key), 0600) != nil {
+		n.Close()
+		return nil, errors.New("cannot verify tailnet identity")
+	}
+	return n, nil
+}
+
+// ServeManagement uses a separate identity. Its state never belongs to an editable route.
+func (r *Runtime) ServeManagement(ctx context.Context, h http.Handler, key string) error {
+	node, err := r.startNode(ctx, Connector{ID: ".dashboard", Hostname: "cti-dashboard", AuthKey: key})
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+	ln, err := node.ListenTLS("tcp", ":443")
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	stop := context.AfterFunc(ctx, func() { srv.Close() })
+	defer stop()
+	return srv.Serve(ln)
+}
+
+func serveTCP(ctx context.Context, ln net.Listener, target string, dial func(context.Context, string, string) (net.Conn, error), failed func()) {
+	capacity := make(chan struct{}, 128)
+	for {
+		incoming, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case capacity <- struct{}{}:
+		default:
+			incoming.Close()
+			continue
+		}
+		go func() {
+			defer func() { <-capacity }()
+
+			conn, err := dial(ctx, "tcp", target)
+			if err != nil {
+				incoming.Close()
+				failed()
+				return
+			}
+			bridge(ctx, incoming, conn)
+		}()
+	}
+}
+
+// Check the actual resolved address at connect time as well as the reviewed URL.
+func guardDial(_ context.Context, network, address string, _ syscall.RawConn) error {
+	ap, e := netip.ParseAddrPort(address)
+	if e != nil || blockedIP(ap.Addr()) {
+		return errors.New("forbidden destination")
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		if ip, ok := a.(*net.IPNet); ok && ip.IP.Equal(net.IP(ap.Addr().AsSlice())) {
+			return errors.New("cannot route to the manager")
+		}
+	}
+	return nil
+}
+func bridge(ctx context.Context, a, b net.Conn) {
+	defer a.Close()
+	defer b.Close()
+	stop := context.AfterFunc(ctx, func() { a.Close(); b.Close() })
+	defer stop()
+	done := make(chan struct{})
+	pipe := func(dst, src net.Conn) {
+		io.Copy(dst, src)
+		if tcp, ok := dst.(interface{ CloseWrite() error }); ok {
+			tcp.CloseWrite()
+		} else {
+			dst.Close()
+		}
+	}
+	go func() { pipe(b, a); close(done) }()
+	pipe(a, b)
+	<-done
+}
+
+func (r *Runtime) tunnel(parent context.Context, x Connector) error {
+	path, err := os.CreateTemp(os.Getenv("CTI_RUN_DIR"), "tunnel-*")
+	if err != nil {
+		return errors.New("private runtime directory unavailable")
+	}
+	name := path.Name()
+	_, err = path.WriteString(x.Token)
+	e := path.Close()
+	if err != nil || e != nil {
+		os.Remove(name)
+		return errors.New("cannot store runtime token")
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		os.Remove(name)
+		return errors.New("cannot reserve readiness port")
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	binary, err := exec.LookPath("cloudflared")
+	if err != nil {
+		os.Remove(name)
+		return errors.New("cloudflared is missing")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	ready := make(chan struct{})
+	var signal sync.Once
+	r.nodes[x.ID] = &instance{settings: x, stop: func() { cancel(); <-done }}
+	go func() {
+		defer close(done)
+		defer os.Remove(name)
+		backoff := time.Second
+		for attempt := 0; attempt < 5 && ctx.Err() == nil; attempt++ {
+			cmd := exec.CommandContext(ctx, binary, "tunnel", "--no-autoupdate", "--metrics", addr, "run", "--token-file", name)
+			cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			cmd.WaitDelay = 4 * time.Second
+			// Only publish lifecycle and readiness events. Raw connector output may contain credentials.
+			if err := cmd.Start(); err == nil {
+				stopped := make(chan struct{})
+				go func() { cmd.Wait(); close(stopped) }()
+				ticker := time.NewTicker(2 * time.Second)
+				health := http.Client{Timeout: time.Second}
+			loop:
+				for {
+					select {
+					case <-stopped:
+						break loop
+					case <-ticker.C:
+						state := "connecting"
+						resp, e := health.Get("http://" + addr + "/ready")
+						if e == nil {
+							resp.Body.Close()
+							if resp.StatusCode == 200 {
+								state = "active"
+								signal.Do(func() { close(ready) })
+								backoff = time.Second
+							}
+						}
+						if r.Status(x.ID) != state {
+							r.event(x.ID, state, "Tunnel "+state)
+						}
+					}
+				}
+				ticker.Stop()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if attempt == 4 {
+				r.event(x.ID, "failed", "Connector restart limit reached")
+				return
+			}
+			r.event(x.ID, "failed", "Connector exited, retry scheduled")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(30*time.Second, 2*backoff)
+		}
+	}()
+	timer := time.NewTimer(35 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return nil
+	case <-done:
+	case <-timer.C:
+	case <-parent.Done():
+	}
+	cancel()
+	<-done
+	delete(r.nodes, x.ID)
+	return errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access.")
+}
