@@ -5,15 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
+	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/advanced"
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/auth"
 	cf "github.com/hhftechnology/cloudflare-tailscale-integration/internal/cloudflare"
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/updates"
@@ -127,8 +127,20 @@ func Open(dir string, key []byte) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	dirty := false
+	if state.Paused == nil {
+		state.Paused = make(map[string]bool)
+		dirty = true
+	}
+	if state.Last != nil && state.Last.Done == nil {
+		state.Last.Done = make(map[string]bool)
+		dirty = true
+	}
 	if len(state.History) > 0 && state.History[0].Status == "running" {
 		state.History[0].Status = "interrupted"
+		dirty = true
+	}
+	if dirty {
 		if err = s.save(&state); err != nil {
 			return nil, err
 		}
@@ -148,8 +160,8 @@ func (s *Server) Restore() error {
 	s.edit.Lock()
 	s.background.Add(1)
 	go func() {
-		defer s.edit.Unlock()
 		defer s.background.Done()
+		defer s.edit.Unlock()
 		if j := st.Last; j != nil && len(st.History) > 0 && st.History[0].Status != "success" {
 			for _, old := range j.Previous.Connectors {
 				if old.Kind != "advanced" || st.Current.connector(old.ID).ID != "" || j.Done[old.ID] {
@@ -171,6 +183,7 @@ func (s *Server) Restore() error {
 		var starting sync.WaitGroup
 		slots := make(chan struct{}, 4)
 		var results sync.Mutex
+		restored, failed := 0, 0
 		for _, c := range st.Current.Connectors {
 			if s.ctx.Err() != nil {
 				break
@@ -182,18 +195,23 @@ func (s *Server) Restore() error {
 				slots <- struct{}{}
 				starting.Go(func() {
 					defer func() { <-slots }()
-					if err := s.Runtime.Set(s.ctx, c, st.Current, false); st.Last != nil && err != nil {
-						results.Lock()
-						st.Last.Done[c.ID] = false
-						results.Unlock()
+					err := s.Runtime.Set(s.ctx, c, st.Current, false)
+					results.Lock()
+					defer results.Unlock()
+					if err == nil {
+						restored++
+					} else {
+						failed++
+						if st.Last != nil {
+							st.Last.Done[c.ID] = false
+						}
 					}
 				})
 			}
 		}
 		starting.Wait()
-		if st.Last != nil {
-			_ = s.save(&st)
-		}
+		persisted := st.Last == nil || s.save(&st) == nil
+		slog.Info("Connector restore finished", "event", "restore_complete", "restored", restored, "failed", failed, "journal_saved", persisted, "canceled", s.ctx.Err() != nil)
 	}()
 	return nil
 }
@@ -246,6 +264,15 @@ func (s *Server) routes() {
 		})
 	}
 }
+func operatorAction(action string) bool {
+	switch action {
+	case "draft", "preview", "apply", "discard", "retry", "restart":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, error) {
 	id := r.PathValue("id")
 	admin := u.Role == "admin"
@@ -257,12 +284,12 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 			if !admin {
 				return nil, denied
 			}
-			s.Updates.Check(r.Context(), true)
+			s.Updates.Start(s.ctx)
 		}
 		return s.Updates.Status(), nil
 	}
 	if action != "state" && action != "logs" {
-		if !admin && (u.Role != "operator" || !slices.Contains([]string{"draft", "preview", "apply", "discard", "retry", "restart"}, action)) {
+		if !admin && (u.Role != "operator" || !operatorAction(action)) {
 			return nil, denied
 		}
 		if action == "start" || action == "stop" || action == "restart" {
@@ -314,7 +341,7 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 				}
 			}
 		}
-		out := reply{"services": view.Services, "connectors": view.Connectors, "routes": view.Routes, "version": c.Version, "operations": st.History}
+		out := reply{"services": view.Services, "connectors": view.Connectors, "routes": view.Routes, "version": c.Version, "operations": st.History, "updates": s.Updates.Status()}
 		if migrate {
 			out["migrationRequired"] = true
 		}
@@ -324,10 +351,19 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		return out, nil
 	}
 	if action == "logs" {
-		if c.connector(id).ID == "" {
+		connector := c.connector(id)
+		if connector.ID == "" {
 			return nil, missing
 		}
-		return reply{"logs": s.Runtime.Logs(id)}, nil
+		var health *advanced.Health
+		if connector.Kind == "advanced" {
+			value := s.Runtime.WorkerHealth(r.Context(), id)
+			health = &value
+		}
+		return struct {
+			ConnectorDiagnostics
+			WorkerHealth *advanced.Health `json:"workerHealth,omitempty"`
+		}{s.Runtime.Diagnostics(id), health}, nil
 	}
 	if action == "apply" && st.Last != nil && len(st.History) > 0 && st.Last.DraftID == id && st.Last.Review.Actor == u.ID {
 		var input applyInput
@@ -438,8 +474,11 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		if err := s.get("state", &current); err != nil {
 			return nil, err
 		}
+		if current.Paused == nil {
+			current.Paused = make(map[string]bool)
+		}
 		current.Paused[id] = action == "stop"
-		s.Runtime.event(id, "", fmt.Sprintf("%s requested by %s", action, u.Username))
+		s.Runtime.operatorAction(id, action)
 		return reply{}, s.save(&current)
 	case "policies", "import", "adopt":
 		if x.Kind != "cloudflare" {

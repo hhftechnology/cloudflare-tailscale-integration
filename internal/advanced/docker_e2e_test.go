@@ -132,8 +132,17 @@ func TestWorkerContainers(t *testing.T) {
 	}
 	red := &Settings{Hostname: "red", SSH: true, AuthKey: "synthetic", Routes: []Route{{8443, ip + ":8100"}}}
 	blue := &Settings{Hostname: "blue", AuthKey: "synthetic", Routes: []Route{{8443, ip + ":8101"}}}
+	workerHealth := func(name, want string) {
+		t.Helper()
+		if got := client.Health(ctx, id+"-"+name).Status; got != want {
+			t.Fatalf("%s health = %q, want %q", name, got, want)
+		}
+	}
+	workerHealth("red", "missing")
 	set("red", Run, red)
 	set("blue", Run, blue)
+	workerHealth("red", "healthy")
+	workerHealth("blue", "healthy")
 	for _, n := range control.AllNodes() {
 		t.Log(n.Hostinfo.Hostname(), n.Addresses, n.Endpoints, n.HomeDERP)
 	}
@@ -147,12 +156,15 @@ func TestWorkerContainers(t *testing.T) {
 	}
 	check("red")
 	set("red", Stop, nil)
+	workerHealth("red", "stopped")
 	check("blue")
 	set("red", Remove, nil)
+	workerHealth("red", "missing")
 	check("blue")
 	blue.AcceptDNS, blue.AcceptRoutes, blue.ExitNode = true, true, true
 	blue.AdvertiseRoutes = ip + "/32"
 	set("blue", Run, blue)
+	workerHealth("blue", "healthy")
 	check("blue")
 	t.Log("advertised", node("blue").Hostinfo.RoutableIPs().AsSlice())
 	set("blue", Remove, nil)

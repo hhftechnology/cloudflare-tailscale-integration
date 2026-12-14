@@ -208,6 +208,8 @@ Some dashboards group Access permissions. Use Apps and Policies Edit only if the
 
 </details>
 
+When changing the policy on a manager-owned Access application, the manager carries forward the settings covered by its Access update schema and verifies them after the write. Use Cloudflare-dashboard ownership for applications requiring custom provider settings outside that schema. The manager keeps revalidating policies before routing changes.
+
 ## Accounts and dashboard access
 
 | Role | What it can do |
@@ -245,6 +247,8 @@ Keep host settings in Compose and routes in the dashboard. Add optional environm
 - **OIDC** — set `CTI_OIDC_ISSUER`, `CTI_OIDC_CLIENT_ID`, `CTI_OIDC_CLIENT_SECRET_FILE` and `CTI_OIDC_REDIRECT_URL` ending in `/api/v1/oidc/callback`. Approve pending accounts in **Users** or set `CTI_OIDC_GROUPS` to a JSON mapping such as `{"network-ops":"operator"}`. Keep a local admin for recovery.
 
 ## Advanced Tailscale workers
+
+Use Docker Engine 25.0 or newer. The agent negotiates an API in the supported 1.44–1.47 range and refuses to start if there is no overlap.
 
 Embedded identities handle ordinary private routes. For Tailscale SSH, route advertisement, exit nodes or DNS and route acceptance, use [the advanced overlay](compose.advanced.yml). Its agent has Docker authority. Use a dedicated trusted host with a working `/dev/net/tun`, a dedicated bridge shared with the destination, and an explicitly pinned worker image. SSH grants access inside the worker. Restrict it in the tailnet policy.
 
@@ -288,6 +292,8 @@ If startup fails, check `docker compose -f docker-compose.example.yml logs manag
 | A private listener is active but the app fails | Check the Docker service name, shared network, internal port and tailnet grants. |
 | An existing tunnel cannot be adopted | Check all three IDs, token permissions and unsupported rules. Close any other draft first. |
 | A public route cannot be saved | Check for an existing reusable Bypass policy in the tunnel’s account. |
+| A connector change failed | Open **Logs → Last error** for the category and what to check. The history is kept in memory, not across manager restarts. |
+| An advanced worker cannot start | Open the connector’s **Logs** to check its worker health. For host-side diagnosis, run `docker ps -a --filter label=cti.worker=CONNECTOR_ID --format '{{.Names}}'`, verify the container belongs to your deployment, then run `docker logs --tail 50 cti-<nonce>` locally. Don’t share raw logs; they may contain sensitive data. |
 | An apply was interrupted | Inspect **Operations** and the provider before retrying. Preserve the old data volume and key. |
 
 ## Check for updates
@@ -299,7 +305,9 @@ Open **Settings → Updates** to compare installed versions with the latest HHF 
   <img src="docs/screenshots/light/13-updates.png" alt="Settings showing manager, cloudflared and Tailscale versions and copyable Compose commands with example release data">
 </picture>
 
-The manager reads public GitHub releases and the HHF `release.json` asset on startup and every 12 hours. It sends no dashboard or provider credentials. Admins can refresh manually once per minute. Set `CTI_UPDATE_CHECKS=off` to disable these outbound checks. The manager never runs the displayed commands.
+The manager reads public GitHub releases and the HHF `release.json` asset on startup and every 12 hours. It sends no dashboard or provider credentials. Admins can refresh manually once per 15 minutes, or after GitHub’s rate-limit deadline if later. Set `CTI_UPDATE_CHECKS=off` to disable these outbound checks. The manager never runs the displayed commands.
+
+The dashboard reads update status from the shared `GET /api/v1/state` poll. Authenticated API clients can still read only update status with `GET /api/v1/updates`. `POST /api/v1/updates` requests an asynchronous check and is admin-only. The server’s `verified` value includes freshness; clients should not calculate their own expiry window.
 
 1. Back up your volume and master key. Choose the correct Docker host, including **Kiri · PowerShell 7** on Windows. A version pin or `dev` selection remains in place until you explicitly switch tags.
 2. Copy the commands into the original project directory. Preserve the Compose project name, registry, application networks and all custom overlays. Pull and recreate the manager to update both embedded connectors.

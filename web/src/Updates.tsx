@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy, RefreshCw, ArrowUpRight } from "lucide-react";
 import { Banner, Button, Choice } from "./ui";
 import type { Api, UpdateStatus } from "./api";
@@ -17,14 +17,7 @@ function newer(a: string, b: string) {
 }
 export function availability(s: UpdateStatus) {
   if (s.disabled) return "Update checks disabled";
-  if (
-    !s.verified ||
-    !s.latest ||
-    !s.upstream ||
-    !s.lastSuccess ||
-    !(Date.now() - Date.parse(s.lastSuccess) < 13 * 3600000)
-  )
-    return "Unable to verify";
+  if (!s.verified || !s.latest || !s.upstream) return "Unable to verify";
   if (!numeric.test(s.installed.manager)) return "Local development build";
   if (newer(s.latest.manager, s.installed.manager))
     return s.latest.fixes?.length
@@ -42,39 +35,31 @@ export function availability(s: UpdateStatus) {
     return "Upstream update awaiting an HHF image";
   return "Up to date";
 }
-export function useUpdates(api: Api) {
-  const [status, setStatus] = useState<UpdateStatus>();
-  const [busy, setBusy] = useState(false);
-  const generation = useRef(0);
-  const refresh = useCallback(
-    async (manual = false) => {
-      const seq = ++generation.current;
-      setBusy(true);
-      try {
-        const data = manual
-          ? await api.post("/updates", {})
-          : await api.get("/updates");
-        if (seq === generation.current && data?.installed) setStatus(data);
-      } catch {
-        if (seq === generation.current)
-          setStatus((prev) =>
-            prev ? { ...prev, verified: false } : undefined,
-          );
-      } finally {
-        if (seq === generation.current) setBusy(false);
-      }
-    },
-    [api],
-  );
+export function useUpdates(api: Api, snapshot?: UpdateStatus) {
+  const [manual, setManual] = useState<UpdateStatus>();
+  const [requestBusy, setRequestBusy] = useState(false);
+  const [requestFailed, setRequestFailed] = useState(false);
   useEffect(() => {
-    void refresh();
-    const id = setInterval(() => void refresh(), 60000);
-    return () => {
-      clearInterval(id);
-      generation.current++;
-    };
-  }, [refresh]);
-  return { status, busy, refresh };
+    if (snapshot) setManual(undefined);
+  }, [snapshot]);
+  const status = manual ?? snapshot;
+  async function refresh() {
+    setRequestBusy(true);
+    setRequestFailed(false);
+    try {
+      setManual(await api.post("/updates", {}));
+    } catch {
+      setRequestFailed(true);
+    } finally {
+      setRequestBusy(false);
+    }
+  }
+  return {
+    status,
+    busy: requestBusy || !!status?.checking,
+    refresh,
+    requestFailed,
+  };
 }
 export function UpdateBanner({
   status,
@@ -86,9 +71,12 @@ export function UpdateBanner({
   if (!status || status.disabled) return null;
   const title = availability(status);
   if (
-    ["Up to date", "Development build", "Local development build"].includes(
-      title,
-    )
+    [
+      "Up to date",
+      "Development build",
+      "Local development build",
+      "Unable to verify",
+    ].includes(title)
   )
     return null;
   return (
@@ -189,16 +177,25 @@ export function Updates({
   status: s,
   busy,
   refresh,
+  requestFailed,
   admin,
 }: ReturnType<typeof useUpdates> & { admin: boolean }) {
   const [shell, setShell] = useState<"posix" | "kiri">("posix");
   const [copy, setCopy] = useState("");
   const [upgrade, setUpgrade] = useState(false);
-  const title = s
-    ? availability(s)
-    : busy
-      ? "Checking versions…"
-      : "Unable to verify";
+  const checking = busy || !s;
+  const title =
+    !s || (busy && !s.verified) ? "Checking versions…" : availability(s);
+  const coolingDown = !!s?.retryAt && Date.parse(s.retryAt) > Date.now();
+  const failure = requestFailed
+    ? "Could not request an update check."
+    : s?.failure === "rate_limited"
+      ? "GitHub rate limit reached. Try again after the time below."
+      : s?.failure === "invalid_metadata"
+        ? "GitHub release metadata did not pass verification."
+        : s?.failure
+          ? "The latest update check could not reach GitHub."
+          : "";
   const trusted = !!s?.verified && title !== "Unable to verify";
   const tag = s?.tag || "latest";
   const target = trusted && s?.latest ? "v" + s.latest.manager : tag;
@@ -216,14 +213,25 @@ export function Updates({
             <Button
               appearance="secondary"
               startIcon={RefreshCw}
-              disabled={busy}
-              onClick={() => void refresh(true)}
+              disabled={checking || coolingDown}
+              onClick={() => void refresh()}
             >
-              {busy ? "Checking…" : "Check for updates"}
+              {checking ? "Checking…" : "Check for updates"}
             </Button>
           )}
         </div>
         <strong>{title}</strong>
+        {failure && (
+          <p role="status">
+            {failure}
+            {trusted && " Showing the last verified results."}
+          </p>
+        )}
+        {coolingDown && s?.retryAt && (
+          <p className="subtle">
+            Next manual check · {new Date(s.retryAt).toLocaleString()}
+          </p>
+        )}
         <p className="subtle">
           Last successful check ·{" "}
           {s?.lastSuccess ? new Date(s.lastSuccess).toLocaleString() : "Never"}
@@ -267,8 +275,9 @@ export function Updates({
           Release notes <ArrowUpRight size={14} />
         </a>
         <p className="subtle">
-          Checks run every 12 hours. Manual requests share a one-minute cache.
-          This dashboard never changes your Docker host.
+          Checks run every 12 hours. Manual checks are limited to once every 15
+          minutes or longer if GitHub requests it. This dashboard never changes
+          your Docker host.
         </p>
       </section>
       {s && admin && (

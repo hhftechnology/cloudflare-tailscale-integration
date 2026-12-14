@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS auth_flows (state BLOB PRIMARY KEY, expires INTEGER N
 CREATE TABLE IF NOT EXISTS auth_audit (
  at INTEGER DEFAULT (unixepoch()), actor TEXT NOT NULL, event TEXT NOT NULL, target TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS auth_audit_recent ON auth_audit(at DESC);
+CREATE TABLE IF NOT EXISTS auth_login_failures (slot INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 `
 
 type Auth struct {
@@ -164,6 +166,7 @@ func (a *Auth) Register(mux *http.ServeMux) {
 		"POST /api/v1/totp/start":   a.startTOTP,
 		"POST /api/v1/totp/confirm": a.confirmTOTP,
 		"GET /api/v1/users":         a.users,
+		"GET /api/v1/audit":         a.auditHistory,
 		"POST /api/v1/users":        a.updateUser,
 	} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {

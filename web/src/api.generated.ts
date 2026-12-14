@@ -62,6 +62,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Admin-only security audit history. */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Most recent audit events */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            events: components["schemas"]["AuditEvent"][];
+                        };
+                    };
+                };
+                /** @description Request failed */
+                default: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/session": {
         parameters: {
             query?: never;
@@ -828,6 +877,10 @@ export interface paths {
                     content: {
                         "application/json": {
                             logs: string[];
+                            events?: components["schemas"]["ConnectorEvent"][];
+                            lastError?: components["schemas"]["ConnectorEvent"];
+                            tunnelEvents?: components["schemas"]["ConnectorEvent"][];
+                            workerHealth?: components["schemas"]["WorkerHealth"];
                         };
                     };
                 };
@@ -1219,6 +1272,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ConnectorEvent: {
+            /** Format: date-time */
+            at: string;
+            /** Format: date-time */
+            lastAt: string;
+            code: string;
+            level: string;
+            message: string;
+            count: number;
+            routeId?: string;
+        };
+        WorkerHealth: {
+            /** @enum {string} */
+            status: "starting" | "healthy" | "unhealthy" | "running" | "stopped" | "missing" | "unavailable";
+        };
+        AuditEvent: {
+            /** @description Unix timestamp in seconds */
+            at: number;
+            event: string;
+            actor?: string;
+            target?: string;
+        };
         Versions: {
             manager: string;
             cloudflared: string;
@@ -1236,6 +1311,11 @@ export interface components {
             /** Format: date-time */
             lastSuccess?: string;
             verified: boolean;
+            checking?: boolean;
+            /** @enum {string} */
+            failure?: "rate_limited" | "invalid_metadata" | "unavailable";
+            /** Format: date-time */
+            retryAt?: string;
             disabled: boolean;
             advanced: boolean;
             tag: string;
@@ -1310,6 +1390,7 @@ export interface components {
             routes: components["schemas"]["Route"][];
         };
         State: {
+            updates?: components["schemas"]["UpdateStatus"];
             migrationRequired?: boolean;
             version: number;
             services: components["schemas"]["Service"][];

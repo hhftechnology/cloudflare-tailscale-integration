@@ -125,7 +125,7 @@ func (s *simulation) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func fixture(t *testing.T) (*agent, *simulation) {
 	s := &simulation{t: t, containers: map[string]*container{}, volumes: map[string]map[string]any{}}
-	a := &agent{engine: engine{&http.Client{Transport: s}}, dir: t.TempDir(), installation: "local", network: "isolated", image: "sha256:" + strings.Repeat("a", 64)}
+	a := &agent{engine: engine{client: &http.Client{Transport: s}, api: "/v1.47"}, dir: t.TempDir(), installation: "local", network: "isolated", image: "sha256:" + strings.Repeat("a", 64)}
 	return a, s
 }
 
@@ -231,7 +231,7 @@ func TestInterruptedCreationAndOwnership(t *testing.T) {
 func TestControlBoundary(t *testing.T) {
 	called := 0
 	key := strings.Repeat("x", 40)
-	h := handler(key, func(context.Context, Request) error { called++; return nil })
+	h := handler(key, func(context.Context, Request) error { called++; return nil }, nil)
 	for _, body := range []string{
 		`{"ID":"../host","Operation":"remove"}`,
 		`{"ID":"a","Operation":"exec"}`,
@@ -271,7 +271,7 @@ func TestUnixSocket(t *testing.T) {
 			return nil
 		}
 		return errOwnership
-	})}
+	}, nil)}
 	go srv.Serve(l)
 	defer srv.Close()
 	c := NewClient(path)
@@ -288,5 +288,9 @@ func TestUnixSocket(t *testing.T) {
 	q.ID = "other"
 	if err = c.Set(t.Context(), q); !errors.Is(err, errOwnership) {
 		t.Fatal("missing ownership response")
+	}
+	q.Operation = "unknown"
+	if err = c.Set(t.Context(), q); !errors.Is(err, ErrInvalidSettings) {
+		t.Fatalf("bad request was not classified as invalid settings: %v", err)
 	}
 }

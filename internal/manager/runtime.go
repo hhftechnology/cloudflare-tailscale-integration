@@ -31,8 +31,9 @@ type instance struct {
 	stop     func()
 }
 type binding struct {
-	target string
-	stop   func()
+	target  string
+	routeID string
+	stop    func()
 }
 type Runtime struct {
 	dial       func(context.Context, string, string) (net.Conn, error)
@@ -43,37 +44,31 @@ type Runtime struct {
 	nodes      map[string]*instance
 	mu         sync.RWMutex
 	states     map[string]string
-	logs       map[string][]string
+	logs       map[string]*connectorLog
 	logMu      sync.Mutex
 	worker     worker
 }
 
 func NewRuntime(dir string) *Runtime {
-	return &Runtime{dir: dir, worker: NewWorker(), dial: (&net.Dialer{Timeout: 10 * time.Second, ControlContext: guardDial}).DialContext, controlURL: func(string) string { return os.Getenv("CTI_TS_CONTROL_URL") }, nodes: map[string]*instance{}, states: map[string]string{}, logs: map[string][]string{}}
+	return &Runtime{dir: dir, worker: NewWorker(), dial: (&net.Dialer{Timeout: 10 * time.Second, ControlContext: guardDial}).DialContext, controlURL: func(string) string { return os.Getenv("CTI_TS_CONTROL_URL") }, nodes: map[string]*instance{}, states: map[string]string{}, logs: map[string]*connectorLog{}}
 }
-func (r *Runtime) event(id, state, msg string) {
-	if state != "" {
-		r.mu.Lock()
-		r.states[id] = state
-		r.mu.Unlock()
-	}
-	if msg == "" {
+func (r *Runtime) transition(id, state string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.states[id] == state {
 		return
 	}
-	r.logMu.Lock()
-	defer r.logMu.Unlock()
-	logs := r.logs[id]
-	if len(logs) == 100 {
-		copy(logs, logs[1:])
-		logs = logs[:99]
+	r.states[id] = state
+	switch state {
+	case "connecting":
+		r.record(id, "connector_connecting", "info", "Connector is connecting", "")
+	case "active":
+		r.record(id, "connector_active", "info", "Connector is active", "")
+	case "stopped":
+		r.record(id, "connector_stopped", "info", "Connector is stopped", "")
 	}
-	r.logs[id] = append(logs, time.Now().UTC().Format(time.RFC3339)+" "+msg)
 }
-func (r *Runtime) Logs(id string) []string {
-	r.logMu.Lock()
-	defer r.logMu.Unlock()
-	return append([]string{}, r.logs[id]...)
-}
+func (r *Runtime) Logs(id string) []string { return r.Diagnostics(id).Logs }
 
 func (r *Runtime) enrollment(before, desired Config) error {
 	for _, x := range desired.Connectors {
@@ -106,7 +101,7 @@ func (r *Runtime) setInstance(id string, n *instance) {
 	}
 }
 
-func (r *Runtime) destinationFailure(id string, port int) func() {
+func (r *Runtime) destinationFailure(id, routeID string, port int) func() {
 	var mu sync.Mutex
 	var last time.Time
 	return func() {
@@ -116,7 +111,7 @@ func (r *Runtime) destinationFailure(id string, port int) func() {
 			return
 		}
 		last = time.Now()
-		r.event(id, "", fmt.Sprintf("Destination unavailable on port %d", port))
+		r.record(id, "destination_unavailable", "error", fmt.Sprintf("Destination unavailable on port %d", port), routeID)
 	}
 }
 func (r *Runtime) Status(id string) string {
@@ -147,17 +142,18 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 	}
 	defer func() {
 		if err != nil {
-			r.event(x.ID, "failed", err.Error())
+			r.transition(x.ID, "failed")
+			r.recordConnectorFailure(x.ID, err)
 		}
 	}()
 	if x.Kind == "advanced" {
 		if r.worker == nil {
-			return errors.New("restricted agent is not configured")
+			return withConnectorFailure(agentUnavailable, errors.New("restricted agent is not configured"))
 		}
 		if err = r.worker.Set(ctx, x, c, restart); err != nil {
 			return err
 		}
-		r.event(x.ID, r.worker.Status(x.ID), "Agent verified worker state")
+		r.transition(x.ID, r.worker.Status(x.ID))
 		return nil
 	}
 	r.mu.RLock()
@@ -169,14 +165,14 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 		old = nil
 	}
 	if !x.Enabled {
-		r.event(x.ID, "stopped", "Stopped")
+		r.transition(x.ID, "stopped")
 		return nil
 	}
 	if old != nil && old.node == nil {
 		return nil
 	}
 	if old == nil {
-		r.event(x.ID, "connecting", "Starting "+x.Kind+" connector")
+		r.transition(x.ID, "connecting")
 		if x.Kind == "cloudflare" {
 			return r.tunnel(ctx, x)
 		}
@@ -194,33 +190,34 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 		}
 		r.setInstance(x.ID, old)
 	}
-	wanted := map[int]string{}
+	wanted := map[int]binding{}
 	for _, rt := range c.bindings(x.ID) {
 		addr, e := destination(c.service(rt.ServiceID).Target)
 		if e != nil {
-			return e
+			return withConnectorFailure(settingsInvalid, e)
 		}
-		wanted[rt.Port] = addr
+		wanted[rt.Port] = binding{target: addr, routeID: rt.ID}
 	}
 	for p, b := range old.ports {
-		if wanted[p] != b.target {
+		if desired := wanted[p]; desired.target != b.target || desired.routeID != b.routeID {
 			b.stop()
 			delete(old.ports, p)
 		}
 	}
-	for p, target := range wanted {
+	for p, desired := range wanted {
 		if _, ok := old.ports[p]; ok {
 			continue
 		}
 		ln, e := old.node.Listen("tcp", ":"+strconv.Itoa(p))
 		if e != nil {
-			return fmt.Errorf("cannot listen on port %d", p)
+			return withConnectorFailure(listenerUnavailable, fmt.Errorf("cannot listen on port %d", p))
 		}
 		link, cancel := context.WithCancel(context.Background())
-		old.ports[p] = binding{target, func() { cancel(); ln.Close() }}
-		go serveTCP(link, ln, target, r.dial, r.destinationFailure(x.ID, p))
+		desired.stop = func() { cancel(); ln.Close() }
+		old.ports[p] = desired
+		go serveTCP(link, ln, desired.target, r.dial, r.destinationFailure(x.ID, desired.routeID, p))
 	}
-	r.event(x.ID, "active", fmt.Sprintf("Serving %d private listeners", len(wanted)))
+	r.transition(x.ID, "active")
 	return nil
 }
 
@@ -231,7 +228,7 @@ func (r *Runtime) startNode(ctx context.Context, x Connector) (*tsnet.Server, er
 	}
 	if x.AuthKey == "" {
 		if _, err := os.Stat(filepath.Join(dir, "tailscaled.state")); err != nil {
-			return nil, errors.New("supply an enrollment key for a new identity")
+			return nil, withConnectorFailure(enrollmentRequired, errors.New("supply an enrollment key for a new identity"))
 		}
 	}
 	silence := func(string, ...any) {}
@@ -241,18 +238,18 @@ func (r *Runtime) startNode(ctx context.Context, x Connector) (*tsnet.Server, er
 	status, err := n.Up(deadline)
 	if err != nil || status.CurrentTailnet == nil {
 		n.Close()
-		return nil, errors.New("Tailscale enrollment failed or timed out")
+		return nil, withConnectorFailure(enrollmentFailed, errors.New("Tailscale enrollment failed or timed out"))
 	}
 	path := filepath.Join(dir, "tailnet")
 	key := status.CurrentTailnet.MagicDNSSuffix
 	if saved, e := os.ReadFile(path); e == nil {
 		if string(saved) != key {
 			n.Close()
-			return nil, errors.New("unexpected tailnet; review enrollment")
+			return nil, withConnectorFailure(enrollmentFailed, errors.New("unexpected tailnet; review enrollment"))
 		}
 	} else if !os.IsNotExist(e) || os.WriteFile(path, []byte(key), 0600) != nil {
 		n.Close()
-		return nil, errors.New("cannot verify tailnet identity")
+		return nil, withConnectorFailure(enrollmentFailed, errors.New("cannot verify tailnet identity"))
 	}
 	return n, nil
 }
@@ -293,7 +290,9 @@ func serveTCP(ctx context.Context, ln net.Listener, target string, dial func(con
 			conn, err := dial(ctx, "tcp", target)
 			if err != nil {
 				incoming.Close()
-				failed()
+				if ctx.Err() == nil {
+					failed()
+				}
 				return
 			}
 			bridge(ctx, incoming, conn)
@@ -302,18 +301,22 @@ func serveTCP(ctx context.Context, ln net.Listener, target string, dial func(con
 }
 
 // Check the actual resolved address at connect time as well as the reviewed URL.
-func guardDial(_ context.Context, network, address string, _ syscall.RawConn) error {
+func guardDial(_ context.Context, _ string, address string, _ syscall.RawConn) error {
 	ap, e := netip.ParseAddrPort(address)
 	if e != nil || blockedIP(ap.Addr()) {
 		return errors.New("forbidden destination")
 	}
+	// Check the live interface set on every dial. A stale address cache could
+	// permit a destination newly assigned to the manager namespace.
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return err
 	}
 	for _, a := range addrs {
-		if ip, ok := a.(*net.IPNet); ok && ip.IP.Equal(net.IP(ap.Addr().AsSlice())) {
-			return errors.New("cannot route to the manager")
+		if ip, ok := a.(*net.IPNet); ok {
+			if local, valid := netip.AddrFromSlice(ip.IP); valid && local.Unmap() == ap.Addr().WithZone("").Unmap() {
+				return errors.New("cannot route to the manager")
+			}
 		}
 	}
 	return nil
@@ -340,26 +343,26 @@ func bridge(ctx context.Context, a, b net.Conn) {
 func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	path, err := os.CreateTemp(os.Getenv("CTI_RUN_DIR"), "tunnel-*")
 	if err != nil {
-		return errors.New("private runtime directory unavailable")
+		return withConnectorFailure(tunnelNotReady, errors.New("private runtime directory unavailable"))
 	}
 	name := path.Name()
 	_, err = path.WriteString(x.Token)
 	e := path.Close()
 	if err != nil || e != nil {
 		os.Remove(name)
-		return errors.New("cannot store runtime token")
+		return withConnectorFailure(tunnelNotReady, errors.New("cannot store runtime token"))
 	}
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		os.Remove(name)
-		return errors.New("cannot reserve readiness port")
+		return withConnectorFailure(listenerUnavailable, errors.New("cannot reserve readiness port"))
 	}
 	addr := probe.Addr().String()
 	probe.Close()
 	binary, err := exec.LookPath("cloudflared")
 	if err != nil {
 		os.Remove(name)
-		return errors.New("cloudflared is missing")
+		return withConnectorFailure(tunnelNotReady, errors.New("cloudflared is missing"))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -371,11 +374,16 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 		defer os.Remove(name)
 		backoff := time.Second
 		for attempt := 0; attempt < 5 && ctx.Err() == nil; attempt++ {
-			cmd := exec.CommandContext(ctx, binary, "tunnel", "--no-autoupdate", "--metrics", addr, "run", "--token-file", name)
+			cmd := exec.CommandContext(ctx, binary, "tunnel", "--no-autoupdate", "--output", "json", "--metrics", addr, "run", "--token-file", name)
 			cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
 			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 			cmd.WaitDelay = 4 * time.Second
-			// Only publish lifecycle and readiness events. Raw connector output may contain credentials.
+			// The child logs to its own stream; publish only fixed classifications.
+			output := &cloudflaredDiagnostics{emit: func(code, level, message string) {
+				r.record(x.ID, code, level, message, "")
+			}}
+			cmd.Stderr, cmd.Stdout = output, output
+			r.transition(x.ID, "connecting")
 			if err := cmd.Start(); err == nil {
 				stopped := make(chan struct{})
 				go func() { cmd.Wait(); close(stopped) }()
@@ -397,7 +405,7 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 							}
 						}
 						if r.Status(x.ID) != state {
-							r.event(x.ID, state, "Tunnel "+state)
+							r.transition(x.ID, state)
 						}
 						if state == "active" {
 							signal.Do(func() { close(ready) })
@@ -410,10 +418,12 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 				return
 			}
 			if attempt == 4 {
-				r.event(x.ID, "failed", "Connector restart limit reached")
+				r.transition(x.ID, "failed")
+				r.record(x.ID, "connector_restart_limit", "error", "Connector restart limit reached", "")
 				return
 			}
-			r.event(x.ID, "failed", "Connector exited, retry scheduled")
+			r.transition(x.ID, "failed")
+			r.record(x.ID, "connector_retry_scheduled", "warn", "Connector exited, retry scheduled", "")
 			select {
 			case <-ctx.Done():
 				return
@@ -434,5 +444,5 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	cancel()
 	<-done
 	r.setInstance(x.ID, nil)
-	return errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access.")
+	return withConnectorFailure(tunnelNotReady, errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access."))
 }

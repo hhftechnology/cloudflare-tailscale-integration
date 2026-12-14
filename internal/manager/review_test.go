@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,15 +74,15 @@ func TestConcurrentRuntimeAndLogLimit(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("independent operation blocked")
 	}
-	failed := r.destinationFailure("fast", 443)
+	failed := r.destinationFailure("fast", "route", 443)
 	for range 500 {
 		failed()
 	}
 	if len(r.Logs("fast")) != 2 {
 		t.Fatal("failure flood evicted lifecycle event")
 	}
-	for range 200 {
-		r.event("fast", "", "test")
+	for i := range 200 {
+		r.record("fast", "test", "info", fmt.Sprint(i), "")
 	}
 	if len(r.Logs("fast")) != 100 {
 		t.Fatal("log limit")

@@ -147,9 +147,6 @@ func (a *Auth) setup(w http.ResponseWriter, r *http.Request) {
 	a.signIn(w, r, tx, u, time.Now().Add(12*time.Hour))
 }
 
-func badLogin(w http.ResponseWriter) {
-	reject(w, 401, "Check your username, password and verification code")
-}
 func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if !a.checkWrite(w, r) || !a.allow(w, r) {
 		return
@@ -158,6 +155,18 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	failed := false
+	badLogin := func() {
+		failed = true
+		reject(w, 401, "Check your username, password and verification code")
+	}
+	// The login transaction must roll back before recording a rejected login:
+	// this database pool has one connection.
+	defer func() {
+		if failed {
+			a.recordLoginFailure(r.Context())
+		}
+	}()
 	var hash []byte
 	err := a.db.QueryRowContext(r.Context(), "SELECT password FROM auth_users WHERE username=? AND issuer IS NULL", in.Username).Scan(&hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -165,7 +174,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !a.verify(in.Password, hash) {
-		badLogin(w)
+		badLogin()
 		return
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -183,7 +192,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
  WHERE username=? AND password=? AND issuer IS NULL AND manual<>'pending'`, in.Username, hash).
 		Scan(&u.ID, &u.Username, &u.Role, &sealed, &last)
 	if errors.Is(err, sql.ErrNoRows) {
-		badLogin(w)
+		badLogin()
 		return
 	}
 	if err != nil {
@@ -193,7 +202,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if sealed != nil {
 		u.TOTP = true
 		if !a.secondFactor(tx, u.ID, sealed, last, in.Code) {
-			badLogin(w)
+			badLogin()
 			return
 		}
 	}

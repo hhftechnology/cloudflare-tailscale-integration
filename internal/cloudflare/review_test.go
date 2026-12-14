@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,12 @@ func TestPreserveAccessSettingsAndBoundConfigReads(t *testing.T) {
 	}
 	idps := []string{"approved"}
 	off := false
-	s.apps[0].appSettings = appSettings{AllowedIDPs: &idps, SessionDuration: "8h", LauncherVisible: &off, AutoRedirect: &off}
+	tags := []string{"synthetic-test"}
+	s.apps[0].appSettings = appSettings{
+		AllowedIDPs: &idps, SessionDuration: "8h", LauncherVisible: &off, AutoRedirect: &off,
+		AllowIframe: &off, SkipInterstitial: &off, Tags: &tags,
+		CORSHeaders: json.RawMessage("{\"allow_all_headers\":false}"),
+	}
 	s.mu.Unlock()
 	snap := s.snapshot()
 	routes[0].Access = "public"
@@ -103,5 +109,18 @@ func TestCappedPagesAndIncompleteResponses(t *testing.T) {
 	changed.Store(true)
 	if _, err := list[int](t.Context(), c, "/"); err == nil {
 		t.Fatal("incomplete snapshot")
+	}
+}
+
+func TestProviderApplicationRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "{\"success\":false,\"errors\":[{\"code\":10001,\"message\":\"private provider detail\"}]}")
+	}))
+	defer server.Close()
+	c := New("a", "t", "z", "token")
+	c.base = server.URL
+	_, err := c.request(t.Context(), http.MethodGet, "/", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "Cloudflare rejected the request (code 10001)") || strings.Contains(err.Error(), "HTTP 200") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected rejection: %v", err)
 	}
 }

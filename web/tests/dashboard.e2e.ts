@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { writable, type Session, type State } from "../src/api";
+import {
+  writable,
+  type Session,
+  type State,
+  type UpdateStatus,
+} from "../src/api";
 
 const hostname = process.env.E2E_NODE_HOSTNAME ?? "studio";
 const target = process.env.E2E_TARGET ?? "http://hello:8080";
@@ -194,6 +199,12 @@ test("viewer can read logs, cannot write and loses access on logout", async ({
   await button("Logs").click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
+  await button("Settings").click();
+  await expect(page.getByRole("heading", { name: "Updates" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Account audit history" }),
+  ).toHaveCount(0);
+  expect((await page.request.get("/api/v1/audit")).status()).toBe(403);
   const before = await state(page);
   expect((await post(page, "draft", writable(before))).status()).toBe(403);
   expect((await page.request.get("/api/v1/users")).status()).toBe(403);
@@ -413,9 +424,28 @@ test("blocks a missing key and preserves successful results when the optional ag
     enabled: true,
     authKey: "synthetic",
   });
+  config.routes.push({
+    id: "advanced-fixture-route",
+    connectorId: "agent-test",
+    serviceId: config.services[0]!.id,
+    port: 8080,
+  });
   expect((await post(page, "draft", config)).ok()).toBeTruthy();
   await button("Refresh state").click();
   await reviewAndApply(page, "partial");
+  await button("View connector logs").click();
+  const diagnostic = page.getByRole("dialog");
+  await expect(
+    diagnostic.getByRole("heading", { name: "Last error" }),
+  ).toBeVisible();
+  await expect(
+    diagnostic.getByRole("heading", { name: "Selected route" }),
+  ).toBeVisible();
+  await expect(diagnostic.getByText("Worker health unavailable")).toBeVisible();
+  await diagnostic.screenshot({
+    path: "test-results/connector-diagnostics.png",
+  });
+  await page.keyboard.press("Escape");
   const initial = (await state(page)).operations[0]!;
   await expect(
     page
@@ -481,7 +511,7 @@ test("settings reports update status without modifying the deployment", async ({
     // Local release metadata fixture. Verify the normal, offline and
     // available states without sending requests to external providers.
     const installed = { ...status.installed, manager: "0.1.0" };
-    let report = {
+    let report: UpdateStatus = {
       ...status,
       disabled: false,
       verified: true,
@@ -492,8 +522,21 @@ test("settings reports update status without modifying the deployment", async ({
       project: "hhf-manager",
       tag: "latest",
     };
+    await page.route("**/api/v1/state", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), updates: report },
+      });
+    });
     await page.route("**/api/v1/updates", (route) =>
-      route.fulfill({ json: report }),
+      route.request().method() === "POST"
+        ? route.fulfill({ json: report })
+        : route.fallback(),
     );
     await page.reload();
     await expect(page.getByText("Up to date")).toBeVisible();
@@ -508,6 +551,12 @@ test("settings reports update status without modifying the deployment", async ({
         animations: "disabled",
       });
     }
+    report = { ...report, failure: "unavailable" };
+    await button("Check for updates").click();
+    await expect(
+      page.getByText("Showing the last verified results.", { exact: false }),
+    ).toBeVisible();
+    await expect(button("Copy commands")).toBeVisible();
     report = { ...report, verified: false };
     await button("Check for updates").click();
     await expect(page.getByText("Unable to verify")).toBeVisible();
@@ -515,6 +564,7 @@ test("settings reports update status without modifying the deployment", async ({
     report = {
       ...report,
       verified: true,
+      failure: undefined,
       latest: { ...installed, manager: "0.1.1" },
     };
     await button("Check for updates").click();
@@ -522,9 +572,38 @@ test("settings reports update status without modifying the deployment", async ({
     await expect(page.getByText("Update available")).toBeVisible();
     await button("View updates").click();
     await expect(button("Copy commands")).toBeVisible();
-  } else {
+  } else if (await button("Check for updates").isEnabled()) {
+    const check = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/v1/updates") && r.request().method() === "POST",
+    );
     await button("Check for updates").click();
-    await expect(button("Check for updates")).toBeEnabled();
+    expect((await check).ok()).toBe(true);
   }
+  await logout(page);
+});
+
+test("an admin sees a bounded anonymous failure in the account audit", async ({
+  page,
+}) => {
+  const { button, fill } = controls(page);
+  const anonymous = "synthetic-audit-user.invalid";
+  await page.goto("/");
+  expect((await page.request.get("/api/v1/audit")).status()).toBe(401);
+  await fill("Username", anonymous);
+  await fill("Password", password + "-wrong");
+  await button("Sign in").click();
+  await expect(page.getByText(/Check your username/)).toBeVisible();
+  await fill("Username", "owner");
+  await fill("Password", password);
+  await button("Sign in").click();
+  await button("Settings").click();
+  const audit = page.getByRole("region", { name: "Account audit history" });
+  await expect(audit.getByText("Failed local sign-in observed")).toHaveCount(1);
+  await expect(audit.getByText(anonymous, { exact: false })).toHaveCount(0);
+  const response = await page.request.get("/api/v1/audit?limit=1");
+  expect(response.ok()).toBeTruthy();
+  expect((await response.json()).events).toHaveLength(1);
+  await audit.screenshot({ path: "test-results/account-audit.png" });
   await logout(page);
 });

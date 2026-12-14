@@ -41,7 +41,7 @@ Environment values can be read by Docker administrators. Prefer entering fresh p
 docker compose -p hhf-migration -f docker-compose.example.yml -f compose.migrate.yml up -d --no-build --pull always
 ```
 
-If port 8080 is occupied, set `CTI_PORT` to a free loopback port before running Compose. Open the [dashboard](http://127.0.0.1:8080) on that port and create the first admin with `.local/setup_token`.
+If port 8080 is occupied, set `CTI_PORT` to a free loopback port before running Compose. Open the [dashboard](http://127.0.0.1:8080) on that port and create the first admin with `.local/setup_token`. A fresh manager refuses to start unless its setup token is at least 32 characters.
 
 ## 3. Review before cutover
 

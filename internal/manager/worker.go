@@ -47,16 +47,19 @@ func (w *remoteWorker) Set(ctx context.Context, x Connector, c Config, restart b
 		for _, r := range c.bindings(x.ID) {
 			addr, err := destination(c.service(r.ServiceID).Target)
 			if err != nil {
-				return err
+				return withConnectorFailure(settingsInvalid, err)
 			}
 			if r.Port < 1 || r.Port > 65535 {
-				return errors.New("invalid worker port")
+				return withConnectorFailure(settingsInvalid, errors.New("invalid worker port"))
 			}
 			q.Settings.Routes = append(q.Settings.Routes, advanced.Route{Port: uint16(r.Port), Target: addr})
 		}
 	}
 	if err := w.client.Set(ctx, q); err != nil {
-		return err
+		if errors.Is(err, advanced.ErrInvalidSettings) {
+			return withConnectorFailure(settingsInvalid, err)
+		}
+		return withConnectorFailure(agentUnavailable, err)
 	}
 	if q.Settings == nil {
 		w.status.Delete(x.ID)
@@ -64,4 +67,12 @@ func (w *remoteWorker) Set(ctx context.Context, x Connector, c Config, restart b
 		w.status.Store(x.ID, "active")
 	}
 	return nil
+}
+
+// WorkerHealth runs only on request; periodic state polls never hit Docker.
+func (r *Runtime) WorkerHealth(ctx context.Context, id string) advanced.Health {
+	if w, ok := r.worker.(*remoteWorker); ok {
+		return w.client.Health(ctx, id)
+	}
+	return advanced.Health{Status: "unavailable"}
 }

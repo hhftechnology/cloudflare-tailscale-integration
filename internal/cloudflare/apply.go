@@ -180,6 +180,8 @@ func (s Snapshot) verifiesAccess(r Route) bool {
 
 func (c *Client) ensureAccess(ctx context.Context, reviewed, live Snapshot, desired []Route, planned json.RawMessage) (Snapshot, error) {
 	changed := false
+	live = live.indexed()
+	records := live.index.records
 	for _, r := range desired {
 		if live.verifiesAccess(r) {
 			continue
@@ -214,7 +216,8 @@ func (c *Client) ensureAccess(ctx context.Context, reviewed, live Snapshot, desi
 		if err != nil {
 			return live, err
 		}
-		live = live.indexed()
+		// Only the fresh Access collections changed. Keep the immutable DNS index.
+		live = live.indexWithRecords(records)
 		if err = reviewed.checkLive(live, desired, planned); err != nil {
 			return live, err
 		}

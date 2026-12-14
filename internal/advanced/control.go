@@ -126,6 +126,9 @@ func unixClient(path string) *http.Client {
 	}
 }
 
+// ErrInvalidSettings means the worker agent rejected the Set request as invalid.
+var ErrInvalidSettings = errors.New("invalid advanced worker settings")
+
 type Client struct {
 	client  *http.Client
 	keyPath string
@@ -158,7 +161,7 @@ func (c *Client) Set(ctx context.Context, q Request) error {
 	case 204:
 		return nil
 	case 400:
-		return errors.New("invalid advanced worker settings")
+		return ErrInvalidSettings
 	case 409:
 		return errOwnership
 	case 503:
@@ -168,10 +171,14 @@ func (c *Client) Set(ctx context.Context, q Request) error {
 	}
 }
 
-func handler(key string, set func(context.Context, Request) error) http.Handler {
+func handler(key string, set func(context.Context, Request) error, health func(context.Context, string) (Health, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(key) < 32 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) != 1 {
 			w.WriteHeader(403)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, healthPrefix) && health != nil {
+			serveHealth(w, r, health)
 			return
 		}
 		var q Request

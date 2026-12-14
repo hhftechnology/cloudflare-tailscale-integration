@@ -231,7 +231,13 @@ func Serve() error {
 	if err != nil || !identifier.Match(id) {
 		return errOwnership
 	}
-	a := agent{engine: engine{unixClient("/var/run/docker.sock")}, dir: dir, installation: string(id), image: image, network: network, controlURL: os.Getenv("CTI_TS_CONTROL_URL")}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	docker, err := negotiateEngine(ctx, unixClient("/var/run/docker.sock"))
+	cancel()
+	if err != nil {
+		return err
+	}
+	a := agent{engine: docker, dir: dir, installation: string(id), image: image, network: network, controlURL: os.Getenv("CTI_TS_CONTROL_URL")}
 	key := rand.Text() + rand.Text()
 	if err = save("/run/control/agent.key", []byte(key)); err != nil {
 		return err
@@ -247,6 +253,6 @@ func Serve() error {
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
-	srv := http.Server{Handler: handler(key, a.set), ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
+	srv := http.Server{Handler: handler(key, a.set, a.health), ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
 	return srv.Serve(ln)
 }

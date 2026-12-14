@@ -44,15 +44,22 @@ type application struct {
 // Preserve reviewed settings that Cloudflare would otherwise reset on PUT.
 // Pointers distinguish false and empty lists from absent properties.
 type appSettings struct {
-	SessionDuration          string    `json:"session_duration,omitempty"`
-	AllowedIDPs              *[]string `json:"allowed_idps,omitempty"`
-	AutoRedirect             *bool     `json:"auto_redirect_to_identity,omitempty"`
-	LauncherVisible          *bool     `json:"app_launcher_visible,omitempty"`
-	AllowAuthenticateViaWarp *bool     `json:"allow_authenticate_via_warp,omitempty"`
-	HTTPOnly                 *bool     `json:"http_only_cookie_attribute,omitempty"`
-	SameSite                 string    `json:"same_site_cookie_attribute,omitempty"`
-	PathCookie               *bool     `json:"path_cookie_attribute,omitempty"`
-	BindingCookie            *bool     `json:"enable_binding_cookie,omitempty"`
+	SessionDuration          string          `json:"session_duration,omitempty"`
+	AllowedIDPs              *[]string       `json:"allowed_idps,omitempty"`
+	AutoRedirect             *bool           `json:"auto_redirect_to_identity,omitempty"`
+	LauncherVisible          *bool           `json:"app_launcher_visible,omitempty"`
+	AllowAuthenticateViaWarp *bool           `json:"allow_authenticate_via_warp,omitempty"`
+	HTTPOnly                 *bool           `json:"http_only_cookie_attribute,omitempty"`
+	SameSite                 string          `json:"same_site_cookie_attribute,omitempty"`
+	PathCookie               *bool           `json:"path_cookie_attribute,omitempty"`
+	BindingCookie            *bool           `json:"enable_binding_cookie,omitempty"`
+	AllowIframe              *bool           `json:"allow_iframe,omitempty"`
+	SkipInterstitial         *bool           `json:"skip_interstitial,omitempty"`
+	SkipLauncherLogin        *bool           `json:"skip_app_launcher_login_page,omitempty"`
+	ServiceAuth401           *bool           `json:"service_auth_401_redirect,omitempty"`
+	Tags                     *[]string       `json:"tags,omitempty"`
+	LogoURL                  *string         `json:"logo_url,omitempty"`
+	CORSHeaders              json.RawMessage `json:"cors_headers,omitempty"`
 }
 
 type configuration struct {
@@ -91,15 +98,23 @@ func (s Snapshot) indexed() Snapshot {
 	if s.index != nil {
 		return s
 	}
-	i := &lookup{map[string][]record{}, map[string][]application{}, map[string]policyState{}}
-	for _, d := range s.Records {
+	return s.indexWithRecords(recordIndex(s.Records))
+}
+
+func recordIndex(records []record) map[string][]record {
+	i := make(map[string][]record)
+	for _, d := range records {
 		if strings.ContainsAny(d.Name, "*?[/\\:") {
-			i.records = nil
-			break
+			return nil
 		}
 		name := canonical(d.Name)
-		i.records[name] = append(i.records[name], d)
+		i[name] = append(i[name], d)
 	}
+	return i
+}
+
+func (s Snapshot) indexWithRecords(records map[string][]record) Snapshot {
+	i := &lookup{records, map[string][]application{}, map[string]policyState{}}
 	for _, a := range s.Apps {
 		host := canonical(a.Domain)
 		if host == "" || strings.ContainsAny(host, "*?[/\\:") ||
