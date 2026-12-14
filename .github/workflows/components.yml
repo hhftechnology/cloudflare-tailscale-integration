@@ -1,0 +1,92 @@
+name: Check upstream connector releases
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: upstream-connectors
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    outputs:
+      revision: ${{ steps.propose.outputs.revision }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check stable pins and Go checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOTOOLCHAIN: local
+        run: node scripts/components.mjs --update
+      - name: Maintain a single update PR
+        id: propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add Dockerfile go.mod go.sum internal/updates/components.json
+          if git diff --cached --quiet; then exit 0; fi
+          branch=automation/connector-versions
+          remote="refs/remotes/origin/$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          previous=$(git for-each-ref --format='%(objectname)' "$remote")
+          if [[ -n "$previous" && "$(git show -s --format=%ae "$previous")" != '41898282+github-actions[bot]@users.noreply.github.com' ]]; then
+            echo "Reserved branch contains non-bot work. Leaving it untouched." >&2
+            exit 1
+          fi
+          if [[ -z "$previous" ]] || ! git diff --cached --quiet "$previous"; then
+            git commit -m 'Update pinned cloudflared and Tailscale components'
+            git push --force-with-lease="refs/heads/$branch:$previous" origin HEAD:"refs/heads/$branch"
+          fi
+          if [[ -z "$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[].number')" ]]; then
+            gh pr create --draft --base dev --head "$branch" --title 'Update pinned tunnel components' \
+              --body 'Review the component pins, upstream security advisories and image scans. Test the dev candidate before merging to main.'
+          fi
+          # The bot PR may not trigger pull_request. Validate the exact
+          # generated tree directly and report its result on the PR commit.
+          sha=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          git diff --cached --quiet "$sha"
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status" --jq '[.statuses[] | select(.context == "connector-ci")][0].state')
+          if [[ "$state" == success ]]; then exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f context=connector-ci -f state=pending \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
+          echo "revision=$sha" >> "$GITHUB_OUTPUT"
+  validate:
+    needs: update
+    if: needs.update.outputs.revision != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ needs.update.outputs.revision }}
+  result:
+    needs: [update, validate]
+    if: always() && needs.update.outputs.revision != ''
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report validation on the automation PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.update.outputs.revision }}
+          STATE: ${{ needs.validate.result == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context=connector-ci -f state="$STATE" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent

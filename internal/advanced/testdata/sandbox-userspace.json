@@ -1,0 +1,56 @@
+{
+  "Entrypoint": [
+    "/worker"
+  ],
+  "Healthcheck": {
+    "Interval": 3000000000,
+    "Retries": 2,
+    "StartPeriod": 45000000000,
+    "Test": [
+      "CMD",
+      "/worker",
+      "health"
+    ],
+    "Timeout": 2000000000
+  },
+  "HostConfig": {
+    "Binds": null,
+    "CapAdd": null,
+    "CapDrop": [
+      "ALL"
+    ],
+    "Devices": null,
+    "IpcMode": "private",
+    "Memory": 536870912,
+    "Mounts": [
+      {
+        "Source": "cti-state-test-volume",
+        "Target": "/state",
+        "Type": "volume"
+      }
+    ],
+    "NanoCpus": 1000000000,
+    "NetworkMode": "test-network",
+    "PidMode": "",
+    "PidsLimit": 128,
+    "Privileged": false,
+    "ReadonlyRootfs": true,
+    "SecurityOpt": [
+      "no-new-privileges"
+    ],
+    "Sysctls": null,
+    "Tmpfs": {
+      "/run": "nosuid,nodev,noexec,mode=755,size=16m",
+      "/tmp": "nosuid,nodev,noexec,mode=1777,size=32m"
+    },
+    "VolumesFrom": null
+  },
+  "Image": "fixture.example/worker:test",
+  "Labels": {
+    "cti.installation": "test-install",
+    "cti.nonce": "test-nonce",
+    "cti.volume": "test-volume",
+    "cti.worker": "test-worker"
+  },
+  "User": "0:0"
+}

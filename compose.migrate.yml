@@ -1,0 +1,6 @@
+# One-time overlay for a fresh manager. Use only the legacy variables in MIGRATION.md.
+services:
+  manager:
+    env_file:
+      - path: ./.local/legacy.env
+        format: raw

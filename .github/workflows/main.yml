@@ -1,97 +1,85 @@
-name: Docker Image CI/CD
-
-# Trigger the workflow on push to main branch and when manually triggered
+name: Check and build
 on:
+  pull_request:
+    branches: [dev, main]
   push:
-    branches: [ "main" ]
-    # Only trigger on changes to relevant files
-    paths:
-      - 'Dockerfile'
-      - 'scripts/**'
-      - '.github/workflows/**'
-  workflow_dispatch:  # Allows manual triggering
+    branches: [dev, main]
 
-# Environment variables used across jobs
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
+
 env:
-  # Change these to match your image names
-  DOCKERHUB_IMAGE_NAME: hhftechnology/cloudflare-tailscale-integration
-  GITHUB_IMAGE_NAME: ${{ github.repository_owner }}/cloudflare-tailscale-integration
-  
+  IMAGE: hhftechnology/cloudflare-tailscale-integration
+
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
-    # Add permissions needed for GitHub Packages
+  checks:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ github.sha }}
+  dev-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     permissions:
       contents: read
       packages: write
-    
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ github.sha }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: checks
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+      packages: write
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    uses: ./.github/workflows/release.yml
+  publish-dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: dev-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: write
     steps:
-      # Checkout the repository
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-      
-      # Set up QEMU for multi-platform builds
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-      
-      # Set up Docker Buildx
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      
-      # Login to DockerHub
-      - name: Login to DockerHub
-        uses: docker/login-action@v3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      
-      # Login to GitHub Container Registry
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      
-      # Get current date for image tags
-      - name: Get current date
-        id: date
-        run: echo "date=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
-      
-      # Build and push Docker image
-      - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ env.DOCKERHUB_IMAGE_NAME }}:latest
-            ${{ env.DOCKERHUB_IMAGE_NAME }}:${{ steps.date.outputs.date }}
-            ghcr.io/${{ env.GITHUB_IMAGE_NAME }}:latest
-            ghcr.io/${{ env.GITHUB_IMAGE_NAME }}:${{ steps.date.outputs.date }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          # Add build arguments if needed
-          build-args: |
-            BUILD_DATE=${{ steps.date.outputs.date }}
-            VERSION=${{ github.sha }}
-      
-      # Sync README to DockerHub
-      - name: Sync README to DockerHub
-        uses: ms-jpq/sync-dockerhub-readme@v1
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ env.DOCKERHUB_IMAGE_NAME }}
-          readme: "./README.md"
-      
-      # Update Docker Hub Description
-      - name: Update Docker Hub Description
-        uses: peter-evans/dockerhub-description@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ env.DOCKERHUB_IMAGE_NAME }}
-          short-description: "Docker Cloudflared TaileScale Integration"
-          readme-filepath: ./README.md
+      - name: Point dev tags at the verified image indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA"
+          for component in agent worker manager; do
+            read -r name digest version < "$component.digest"
+            [[ "$name" == "$component" && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            tag="dev-$component"
+            if [[ "$component" = manager ]]; then tag=dev; fi
+            for repo in "$IMAGE" "ghcr.io/$IMAGE"; do
+              docker buildx imagetools create -t "$repo:$tag" "$repo@$digest"
+              echo "- \`$repo:$tag\` ($version) — \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done

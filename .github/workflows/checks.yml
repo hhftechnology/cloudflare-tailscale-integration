@@ -1,0 +1,241 @@
+name: Validate an exact revision
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+
+env:
+  IMAGE: hhftechnology/cloudflare-tailscale-integration
+  BUILDX_NO_DEFAULT_ATTESTATIONS: '0'
+
+jobs:
+  go:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: go.sum
+      - run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          unformatted=$(gofmt -l cmd internal)
+          if [[ -n "$unformatted" ]]; then echo "$unformatted"; exit 1; fi
+          go vet ./...
+          go test -race -shuffle=on -timeout=5m -coverprofile=coverage.out ./...
+          go test -race -shuffle=on -count=3 -timeout=5m ./internal/cloudflare ./internal/manager ./internal/advanced
+          go test -run='^$' -fuzz='^FuzzProviderJSONEnvelope$' -fuzztime=30s -parallel=2 ./internal/cloudflare
+          go test -run='^$' -fuzz='^FuzzManagerJSONBody$' -fuzztime=30s -parallel=2 ./internal/manager
+          go test -run='^$' -fuzz='^FuzzCleanConfig$' -fuzztime=30s -parallel=2 ./internal/manager
+          go test -run='^$' -fuzz='^FuzzDestination$' -fuzztime=30s -parallel=2 ./internal/manager
+          node scripts/components.mjs --check
+          node --test scripts/*.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-coverage
+          path: coverage.out
+  browser:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.15.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run check-api
+          pnpm test
+          pnpm exec playwright --version
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: manager
+          load: true
+          tags: cti:check
+          cache-from: type=gha,scope=manager
+          cache-to: type=gha,scope=manager,mode=max
+          provenance: false
+      - run: bash scripts/check-image.sh cti:check --migration
+      - run: bash scripts/check-image.sh cti:check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: browser-evidence
+          path: web/test-results/*.png
+          if-no-files-found: error
+  worker-e2e:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: go.sum
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: agent
+          load: true
+          tags: cti-agent:check
+          cache-from: type=gha,scope=multi-agent
+          provenance: false
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: worker
+          load: true
+          tags: cti-worker:check
+          cache-from: type=gha,scope=multi-worker
+          provenance: false
+      - name: Reconcile real worker containers on an isolated network
+        run: |
+          test -c /dev/net/tun || sudo modprobe tun
+          test -c /dev/net/tun
+          DOCKER_CONTEXT=default DOCKER_SOCKET_GID="$(stat -c '%g' /var/run/docker.sock)" bash scripts/test-workers.sh
+  images:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    needs: [go, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: manager
+            suffix: ''
+          - target: agent
+            suffix: '-agent'
+          - target: worker
+            suffix: '-worker'
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Identify the candidate version
+        id: candidate
+        run: |
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { nextVersion } from "./scripts/release.mjs";
+          import { execFileSync } from "node:child_process";
+          console.log("tag=" + nextVersion(execFileSync("git", ["tag", "--list", "v*"], {encoding:"utf8"}).split("\n")));
+          NODE
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        if: matrix.target == 'worker'
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUBLISH == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          build-args: |
+            CTI_VERSION=${{ steps.candidate.outputs.tag }}
+            CTI_REVISION=${{ inputs.revision }}
+          platforms: linux/amd64,linux/arm64
+          outputs: ${{ env.PUBLISH != 'true' && 'type=oci,dest=/tmp/candidate,tar=false' || '' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ inputs.revision }}
+          tags: |
+            ${{ env.IMAGE }}:dev-${{ inputs.revision }}${{ matrix.suffix }}
+            ghcr.io/${{ env.IMAGE }}:dev-${{ inputs.revision }}${{ matrix.suffix }}
+          cache-from: |
+            type=gha,scope=manager
+            type=gha,scope=multi-${{ matrix.target }}
+          cache-to: type=gha,scope=multi-${{ matrix.target }},mode=max
+      - name: Scan the candidate and record the published digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          archive=/tmp/candidate
+          if [[ "$PUBLISH" == true ]]; then
+            archive=/tmp/candidate.tar
+            ref="ghcr.io/$IMAGE@$DIGEST"
+            docker pull --platform linux/amd64 "$ref"
+            docker save -o "$archive" "$(docker image inspect --format '{{.Id}}' "$ref")"
+          fi
+          scanner=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          db=$(mktemp -d)
+          # Retry only the database download. A finding always fails the scan.
+          ready=false
+          for registry in mirror.gcr.io ghcr.io mirror.gcr.io; do
+            if docker run --rm -v "$db:/cache" "$scanner" image --cache-dir /cache \
+              --db-repository "$registry/aquasec/trivy-db:2" --download-db-only --no-progress; then
+              ready=true
+              break
+            fi
+            sleep 5
+          done
+          test "$ready" = true
+          docker run --rm -v "$archive:/candidate.tar:ro" -v "$db:/cache" "$scanner" \
+            image --cache-dir /cache --skip-db-update --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
+            --exit-code 1 --no-progress --format json > "$TARGET.scan.json"
+          echo "$TARGET $DIGEST $VERSION" | tee "$TARGET.digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scan-amd64-${{ matrix.target }}
+          path: '*.scan.json'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PUBLISH == 'true'
+        with:
+          name: digest-${{ matrix.target }}
+          path: '*.digest'
+          if-no-files-found: error

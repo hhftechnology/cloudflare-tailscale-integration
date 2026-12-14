@@ -1,0 +1,17 @@
+**
+!go.mod
+!go.sum
+!internal/
+!internal/**
+!cmd/
+!cmd/**
+!web/
+!web/**
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+**/*.log
+**/.env*
+**/*.pem
+**/*.key
