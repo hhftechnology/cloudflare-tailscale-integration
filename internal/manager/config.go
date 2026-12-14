@@ -158,16 +158,20 @@ func dnsName(s string) bool {
 	if len(s) > 253 {
 		return false
 	}
-	for _, part := range strings.Split(s, ".") {
+	for part := range strings.SplitSeq(s, ".") {
 		if !label.MatchString(part) {
 			return false
 		}
 	}
 	return true
 }
+
+var tail4 = netip.MustParsePrefix("100.64.0.0/10")
+var tail6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
 func blockedIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(ip)
+	return !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || tail4.Contains(ip) || tail6.Contains(ip)
 }
 func destination(s string) (string, error) {
 	bad := errors.New("use an application URL with http, https or tcp and an explicit port")

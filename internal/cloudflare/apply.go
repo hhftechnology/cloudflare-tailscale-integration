@@ -21,6 +21,7 @@ func byHost(routes []Route) map[string]Route {
 // Validate compares the last locally managed routes to the actual ingress
 // rules. An existing nonempty tunnel cannot be claimed by adding it as new.
 func (s Snapshot) Validate(before, desired []Route) error {
+	s = s.indexed()
 	if len(s.Warnings) > 0 {
 		return errors.New(s.Warnings[0])
 	}
@@ -128,6 +129,7 @@ func (s Snapshot) plannedConfig(desired []Route) (json.RawMessage, error) {
 // A retry may observe exactly the state produced by this operation, including
 // a partially completed set of DNS records. Any other drift needs a review.
 func (s Snapshot) checkLive(live Snapshot, desired []Route, planned json.RawMessage) error {
+	s, live = s.indexed(), live.indexed()
 	if s.AccountID != live.AccountID || s.TunnelID != live.TunnelID || s.ZoneID != live.ZoneID ||
 		s.ZoneName != live.ZoneName || s.DenyUnmatched != live.DenyUnmatched {
 		return errStale
@@ -151,7 +153,7 @@ func (s Snapshot) checkLive(live Snapshot, desired []Route, planned json.RawMess
 			return err
 		}
 		if !same(original, current) && !(keep && current != nil && live.OwnedApps[current.ID] &&
-			current.Policies[0].ID == r.PolicyID && (original == nil || original.ID == current.ID && s.OwnedApps[original.ID])) {
+			current.Policies[0].ID == r.PolicyID && (original == nil || original.ID == current.ID && s.OwnedApps[original.ID] && same(original.appSettings, current.appSettings))) {
 			return errStale
 		}
 		previous, _ := s.recordFor(host)
@@ -177,6 +179,7 @@ func (s Snapshot) verifiesAccess(r Route) bool {
 }
 
 func (c *Client) ensureAccess(ctx context.Context, reviewed, live Snapshot, desired []Route, planned json.RawMessage) (Snapshot, error) {
+	changed := false
 	for _, r := range desired {
 		if live.verifiesAccess(r) {
 			continue
@@ -195,15 +198,23 @@ func (c *Client) ensureAccess(ctx context.Context, reviewed, live Snapshot, desi
 			}
 			method, endpoint = "PUT", endpoint+"/"+app.ID
 		}
-		body := map[string]any{
-			"type": "self_hosted", "domain": r.Hostname, "name": c.marker("access", r.Hostname),
-			"policies": []map[string]any{{"id": r.PolicyID, "precedence": 1}},
+		body := struct {
+			appSettings
+			Type     string           `json:"type"`
+			Domain   string           `json:"domain"`
+			Name     string           `json:"name"`
+			Policies []map[string]any `json:"policies"`
+		}{Type: "self_hosted", Domain: r.Hostname, Name: c.marker("access", r.Hostname), Policies: []map[string]any{{"id": r.PolicyID, "precedence": 1}}}
+		if app != nil {
+			body.appSettings = app.appSettings
 		}
 		_, writeErr := c.request(ctx, method, endpoint, body, nil)
-		live, err = c.Snapshot(ctx)
+		changed = true
+		err = c.refreshAccess(ctx, &live)
 		if err != nil {
 			return live, err
 		}
+		live = live.indexed()
 		if err = reviewed.checkLive(live, desired, planned); err != nil {
 			return live, err
 		}
@@ -212,6 +223,17 @@ func (c *Client) ensureAccess(ctx context.Context, reviewed, live Snapshot, desi
 				return live, fmt.Errorf("%s Access: %w", r.Hostname, writeErr)
 			}
 			return live, fmt.Errorf("%s: Access verification failed, publishing paused", r.Hostname)
+		}
+	}
+	if changed {
+		// Recheck the full tunnel, organization and DNS once before routing.
+		fresh, err := c.Snapshot(ctx)
+		if err != nil {
+			return live, err
+		}
+		live = fresh.indexed()
+		if err := reviewed.checkLive(live, desired, planned); err != nil {
+			return live, err
 		}
 	}
 	return live, nil
@@ -249,6 +271,7 @@ func (c *Client) ensureConfig(ctx context.Context, live Snapshot, planned json.R
 // Shared prerequisite failures stop the group. Independent DNS outcomes
 // are keyed by hostname, including removed routes. Access is never removed.
 func (c *Client) Apply(ctx context.Context, reviewed Snapshot, before, desired []Route, confirmPublic bool) (map[string]error, error) {
+	reviewed = reviewed.indexed()
 	if err := reviewed.Validate(before, desired); err != nil {
 		return nil, err
 	}
@@ -272,7 +295,7 @@ func (c *Client) Apply(ctx context.Context, reviewed Snapshot, before, desired [
 	if err = reviewed.checkLive(live, desired, planned); err != nil {
 		return nil, err
 	}
-	live, err = c.ensureAccess(ctx, reviewed, live, desired, planned)
+	live, err = c.ensureAccess(ctx, reviewed, live.indexed(), desired, planned)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +311,7 @@ func (c *Client) Apply(ctx context.Context, reviewed Snapshot, before, desired [
 	if err != nil {
 		return nil, err
 	}
+	live = live.indexed()
 	if err = reviewed.checkLive(live, desired, planned); err != nil {
 		return nil, err
 	}
@@ -324,6 +348,7 @@ func (c *Client) Apply(ctx context.Context, reviewed Snapshot, before, desired [
 	if err != nil {
 		return nil, err
 	}
+	final = final.indexed()
 	if err = reviewed.checkLive(final, desired, planned); err != nil {
 		return nil, err
 	}

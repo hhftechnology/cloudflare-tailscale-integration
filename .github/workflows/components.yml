@@ -1,0 +1,62 @@
+name: Check upstream connector releases
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-connectors
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check stable pins and Go checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOTOOLCHAIN: local
+        run: node scripts/components.mjs --update
+      - name: Maintain a single update PR and run its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add Dockerfile go.mod go.sum internal/updates/components.json
+          if git diff --cached --quiet; then exit 0; fi
+          branch=automation/connector-versions
+          remote="refs/remotes/origin/$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          previous=$(git for-each-ref --format='%(objectname)' "$remote")
+          if [[ -n "$previous" && "$(git show -s --format=%ae "$previous")" != '41898282+github-actions[bot]@users.noreply.github.com' ]]; then
+            echo "Reserved branch contains non-bot work. Leaving it untouched." >&2
+            exit 1
+          fi
+          if [[ -z "$previous" ]] || ! git diff --cached --quiet "$previous"; then
+            git commit -m 'Update pinned cloudflared and Tailscale components'
+            git push --force-with-lease="refs/heads/$branch:$previous" origin HEAD:"refs/heads/$branch"
+          fi
+          if [[ -z "$(gh pr list --base dev --head "$branch" --state open --json number --jq '.[].number')" ]]; then
+            gh pr create --draft --base dev --head "$branch" --title 'Update pinned tunnel components' \
+              --body 'Review the component pins, upstream security advisories and image scans. Test the dev candidate before merging to main.'
+          fi
+          # Events from GITHUB_TOKEN may not start pull_request workflows.
+          sha=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+          if [[ -z "$(gh run list --branch "$branch" --workflow main.yml --commit "$sha" --event workflow_dispatch --json databaseId --jq '.[].databaseId')" ]]; then
+            gh workflow run main.yml --ref "$branch"
+          fi

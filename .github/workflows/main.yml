@@ -37,7 +37,8 @@ jobs:
           if [[ -n "$unformatted" ]]; then echo "$unformatted"; exit 1; fi
           go vet ./...
           go test -race -timeout=5m -coverprofile=coverage.out ./...
-          node --test scripts/release.test.mjs
+          node scripts/components.mjs --check
+          node --test scripts/*.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage
@@ -134,8 +135,11 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
-          build-args: CTI_VERSION=${{ steps.candidate.outputs.tag }}
+          build-args: |
+            CTI_VERSION=${{ steps.candidate.outputs.tag }}
+            CTI_REVISION=${{ github.sha }}
           platforms: linux/amd64,linux/arm64
+          outputs: ${{ env.PUBLISH != 'true' && 'type=oci,dest=/tmp/candidate,tar=false' || '' }}
           push: ${{ env.PUBLISH == 'true' }}
           provenance: mode=max
           sbom: true
@@ -149,23 +153,26 @@ jobs:
             type=gha,scope=manager
             type=gha,scope=multi-${{ matrix.target }}
           cache-to: type=gha,scope=multi-${{ matrix.target }},mode=max
-      - name: Record candidate
-        if: env.PUBLISH == 'true'
+      - name: Scan the candidate and record the published digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          ref="ghcr.io/$IMAGE@$DIGEST"
-          docker pull --platform linux/amd64 "$ref"
-          docker save -o "$RUNNER_TEMP/$TARGET.tar" "$(docker image inspect --format '{{.Id}}' "$ref")"
-          docker run --rm -v "$RUNNER_TEMP/$TARGET.tar:/candidate.tar:ro" \
+          archive=/tmp/candidate
+          if [[ "$PUBLISH" == true ]]; then
+            archive=/tmp/candidate.tar
+            ref="ghcr.io/$IMAGE@$DIGEST"
+            docker pull --platform linux/amd64 "$ref"
+            docker save -o "$archive" "$(docker image inspect --format '{{.Id}}' "$ref")"
+          fi
+          docker run --rm -v "$archive:/candidate.tar:ro" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
             --exit-code 1 --no-progress --format json > "$TARGET.scan.json"
           echo "$TARGET $DIGEST" | tee "$TARGET.digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && env.PUBLISH == 'true'
+        if: always()
         with:
           name: scan-amd64-${{ matrix.target }}
           path: '*.scan.json'

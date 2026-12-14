@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import type { Api, Draft, Preview, Import, Route } from "./api";
 import { Banner, Checkbox, Form } from "./ui";
@@ -69,12 +69,22 @@ export function Review({
   admin: boolean;
 }) {
   const [confirmed, setConfirmed] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const remaining = review.expiresAt
+    ? Date.parse(review.expiresAt) - now
+    : Infinity;
   const published = review.publicHosts ?? [];
   return (
     <Form
       submit="Apply changes"
       cancel={cancel}
-      disabled={published.length > 0 && (!admin || !confirmed)}
+      disabled={
+        remaining <= 0 || (published.length > 0 && (!admin || !confirmed))
+      }
       action={async () => {
         await api.post(
           "/drafts/{id}/apply",
@@ -88,6 +98,18 @@ export function Review({
         Review changes to version {draft.version}. Applying may interrupt
         affected connections.
       </p>
+      {remaining <= 60000 && (
+        <Banner
+          type="warning"
+          title={
+            remaining <= 0
+              ? "Review expired"
+              : "Review expires in less than a minute"
+          }
+        >
+          Close this dialog and review the draft again to renew it.
+        </Banner>
+      )}
       <ul className="changes">
         {review.changes?.map((text, i) => (
           <li key={i}>{text}</li>

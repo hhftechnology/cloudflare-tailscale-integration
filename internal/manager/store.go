@@ -7,12 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 )
 
-func uid() string { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func uid() string { return rand.Text() }
 func derive(key []byte, purpose string) []byte {
 	h := hmac.New(sha256.New, key)
 	h.Write([]byte("cti/v1/" + purpose))

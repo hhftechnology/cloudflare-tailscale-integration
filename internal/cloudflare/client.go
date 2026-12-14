@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -65,13 +66,50 @@ type pageInfo struct {
 	TotalCount int `json:"total_count"`
 }
 
+func retryDelay(resp *http.Response, attempt int) (time.Duration, bool) {
+	if attempt >= 2 {
+		return 0, false
+	}
+	switch resp.StatusCode {
+	case 429, 500, 502, 503, 504:
+	default:
+		return 0, false
+	}
+	delay := 250 * time.Millisecond << attempt
+	if value := resp.Header.Get("Retry-After"); value != "" {
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+			delay = time.Duration(seconds) * time.Second
+		} else if until, err := http.ParseTime(value); err == nil {
+			delay = max(0, time.Until(until))
+		}
+	}
+	// Defer long waits to the operator instead of retrying too early.
+	return delay, delay <= 5*time.Second
+}
+
+type apiError struct {
+	Code int `json:"code"`
+}
+
+func providerError(status int, codes []apiError) error {
+	hint := map[int]string{400: "check request settings", 401: "check token validity", 403: "check token permissions and account scope", 404: "check resource IDs", 429: "rate limited, retry later"}[status]
+	if hint == "" {
+		hint = "check Cloudflare status and configuration"
+	}
+	if len(codes) > 0 && codes[0].Code > 0 {
+		return fmt.Errorf("Cloudflare API returned HTTP %d (code %d), %s", status, codes[0].Code, hint)
+	}
+	return fmt.Errorf("Cloudflare API returned HTTP %d, %s", status, hint)
+}
+
 // Neither a provider error body nor a transport error (which may contain
 // request details) belongs in a persisted operation or browser response.
 func (c *Client) request(ctx context.Context, method, path string, data, result any) (pageInfo, error) {
 	var response struct {
 		Success bool
 		Result  json.RawMessage
-		Info    pageInfo `json:"result_info"`
+		Info    pageInfo   `json:"result_info"`
+		Errors  []apiError `json:"errors"`
 	}
 	if c.token == "" || !validID.MatchString(c.account) || !validID.MatchString(c.zone) || !validID.MatchString(c.tunnel) {
 		return pageInfo{}, errors.New("Cloudflare management credentials and IDs are required")
@@ -90,18 +128,38 @@ func (c *Client) request(ctx context.Context, method, path string, data, result 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return pageInfo{}, errors.New("Cloudflare request interrupted or timed out")
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		resp, err = c.http.Do(req)
+		if err != nil {
+			return pageInfo{}, errors.New("Cloudflare request interrupted or timed out")
+		}
+		if method != http.MethodGet {
+			break
+		}
+		delay, retry := retryDelay(resp, attempt)
+		if !retry {
+			break
+		}
+		resp.Body.Close()
+		select {
+		case <-ctx.Done():
+			return pageInfo{}, ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return pageInfo{}, fmt.Errorf("Cloudflare API returned HTTP %d", resp.StatusCode)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&response)
+		return pageInfo{}, providerError(resp.StatusCode, response.Errors)
 	}
 	const maxSize = 8 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
-	if err != nil || len(b) > maxSize || json.Unmarshal(b, &response) != nil || !response.Success {
+	if err != nil || len(b) > maxSize || json.Unmarshal(b, &response) != nil {
 		return pageInfo{}, errResponse
+	}
+	if !response.Success {
+		return pageInfo{}, providerError(resp.StatusCode, response.Errors)
 	}
 	if result != nil && (bytes.Equal(response.Result, []byte("null")) || json.Unmarshal(response.Result, result) != nil) {
 		return pageInfo{}, errResponse
@@ -110,10 +168,25 @@ func (c *Client) request(ctx context.Context, method, path string, data, result 
 }
 
 func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+	out, err := listPages[T](ctx, c, path)
+	if errors.Is(err, errPagination) {
+		return listPages[T](ctx, c, path)
+	}
+	return out, err
+}
+
+var errPagination = errors.New("Cloudflare list changed during pagination, refresh and retry")
+
+func listPages[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+	size := 50
+	if path == c.dns() {
+		size = 100
+	}
 	out := []T{}
+	total := 0
 	for page := 1; page <= 500; page++ {
 		var batch []T
-		info, err := c.request(ctx, "GET", fmt.Sprintf("%s?page=%d&per_page=50", path, page), nil, &batch)
+		info, err := c.request(ctx, "GET", fmt.Sprintf("%s?page=%d&per_page=%d", path, page, size), nil, &batch)
 		if err != nil {
 			return nil, err
 		}
@@ -121,19 +194,31 @@ func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 			return nil, errResponse
 		}
 		out = append(out, batch...)
+		if info.TotalCount > 0 {
+			if total > 0 && total != info.TotalCount {
+				return nil, errPagination
+			}
+			total = info.TotalCount
+		}
+		if info.PerPage > 0 {
+			size = info.PerPage
+		}
 		if info.TotalPages > 0 {
-			if page == info.TotalPages && (info.TotalCount == 0 || info.TotalCount == len(out)) {
+			if page >= info.TotalPages {
+				if page != info.TotalPages || total != 0 && total != len(out) {
+					return nil, errPagination
+				}
 				return out, nil
 			}
-		} else if info.TotalCount > 0 {
-			if len(out) == info.TotalCount {
+		} else if total > 0 {
+			if len(out) == total {
 				return out, nil
 			}
-		} else if len(batch) < 50 && (info.PerPage == 0 || len(batch) < info.PerPage) {
+		} else if len(batch) < size {
 			return out, nil
 		}
-		if len(batch) == 0 {
-			return nil, errResponse
+		if len(batch) == 0 || total > 0 && len(out) > total {
+			return nil, errPagination
 		}
 	}
 	return nil, errors.New("too many Cloudflare resources to inspect safely")
@@ -159,7 +244,7 @@ func (p policyState) access() string {
 		return ""
 	}
 	switch p.Decision {
-	case "allow", "non_identity":
+	case "allow":
 		return "protected"
 	case "bypass":
 		return "public"

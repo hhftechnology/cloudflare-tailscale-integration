@@ -18,6 +18,10 @@ services:
       - manager-data:/data
     secrets: [master_key, setup_token]
     environment:
+      CTI_IMAGE_TAG: ${CTI_TAG:-latest}
+      CTI_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-}
+      CTI_IMAGE_REPOSITORY: ${CTI_REPOSITORY:-hhftechnology/cloudflare-tailscale-integration}
+      CTI_UPDATE_CHECKS: ${CTI_UPDATE_CHECKS:-on}
       CTI_MASTER_KEY_FILE: /run/secrets/master_key
       CTI_SETUP_TOKEN_FILE: /run/secrets/setup_token
     stop_grace_period: 30s

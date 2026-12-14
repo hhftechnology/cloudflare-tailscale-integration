@@ -4,6 +4,40 @@
   "servers": [{ "url": "/api/v1" }],
   "security": [{ "session": [] }, { "secureSession": [] }],
   "paths": {
+    "/updates": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Cached release status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UpdateStatus" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "additionalProperties": false }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Admin refresh",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UpdateStatus" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/session": {
       "get": {
         "security": [],
@@ -940,6 +974,44 @@
       }
     },
     "schemas": {
+      "Versions": {
+        "type": "object",
+        "required": ["manager", "cloudflared", "tailscale"],
+        "properties": {
+          "manager": { "type": "string" },
+          "cloudflared": { "type": "string" },
+          "tailscale": { "type": "string" },
+          "revision": { "type": "string" },
+          "digests": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "fixes": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "required": [
+          "installed",
+          "verified",
+          "advanced",
+          "tag",
+          "registry",
+          "disabled"
+        ],
+        "properties": {
+          "installed": { "$ref": "#/components/schemas/Versions" },
+          "latest": { "$ref": "#/components/schemas/Versions" },
+          "upstream": { "$ref": "#/components/schemas/Versions" },
+          "lastSuccess": { "type": "string", "format": "date-time" },
+          "verified": { "type": "boolean" },
+          "disabled": { "type": "boolean" },
+          "advanced": { "type": "boolean" },
+          "tag": { "type": "string" },
+          "registry": { "type": "string" },
+          "project": { "type": "string" }
+        }
+      },
       "User": {
         "type": "object",
         "properties": {
@@ -1007,8 +1079,7 @@
           "acceptRoutes": { "type": "boolean" },
           "acceptDNS": { "type": "boolean" },
           "status": { "type": "string", "readOnly": true },
-          "error": { "type": "string", "readOnly": true },
-          "authURL": { "type": "string", "readOnly": true }
+          "error": { "type": "string", "readOnly": true }
         },
         "required": ["id", "name", "kind", "enabled"]
       },
@@ -1081,6 +1152,7 @@
       "Preview": {
         "type": "object",
         "properties": {
+          "expiresAt": { "type": "string", "format": "date-time" },
           "reviewId": { "type": "string" },
           "changes": { "type": "array", "items": { "type": "string" } },
           "warnings": { "type": "array", "items": { "type": "string" } },

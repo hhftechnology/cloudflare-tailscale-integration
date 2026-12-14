@@ -103,6 +103,10 @@ function fake(initial = []) {
       });
     }
     if (sub === "upload") {
+      const manifest = JSON.parse(readFileSync(args[4], "utf8"));
+      assert.equal(manifest.manager, tag.slice(1));
+      assert.equal(manifest.revision, dev);
+      assert.match(manifest.cloudflared, /^\d+\.\d+\.\d+$/);
       const md = readFileSync(args[3], "utf8");
       assert.ok(md.includes("Add route"));
       assert.ok(md.includes(tag));

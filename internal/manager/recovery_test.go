@@ -35,6 +35,7 @@ func (w *stubWorker) Set(_ context.Context, x Connector, c Config, _ bool) error
 func (w *stubWorker) Status(string) string { return "active" }
 
 func TestRestoreWorkerAndPreventLostRetry(t *testing.T) {
+	t.Setenv("CTI_SETUP_TOKEN", strings.Repeat("a", 32))
 	s, e := Open(t.TempDir(), make([]byte, 32))
 	if e != nil {
 		t.Fatal(e)
@@ -78,6 +79,7 @@ func TestRestoreWorkerAndPreventLostRetry(t *testing.T) {
 	}
 }
 func TestPendingTunnel(t *testing.T) {
+	t.Setenv("CTI_SETUP_TOKEN", strings.Repeat("a", 32))
 	c := empty()
 	c.Connectors = []Connector{{ID: "c", Name: "Cloud", Kind: "cloudflare", Mode: "managed", AccountID: "a", TunnelID: "t", ZoneID: "z", APIToken: "a"}}
 	st := system{Current: c, Draft: &c, History: []Operation{{Status: "partial"}}, Last: &job{Done: map[string]bool{}, Review: review{Remote: map[string]cf.Snapshot{"c": {}}}}}

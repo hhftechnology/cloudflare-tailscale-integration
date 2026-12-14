@@ -18,3 +18,4 @@ These full-page images show a disposable installation of the published `dev` bui
 | Accounts for an admin, an operator and a viewer | [Light](light/10-users.png) | [Dark](dark/10-users.png) |
 | Account controls for authenticator enrolment and signing out | [Light](light/11-account.png) | [Dark](dark/11-account.png) |
 | Services and routes on a phone after applying the Office port change | [Light](light/12-mobile.png) | [Dark](dark/12-mobile.png) |
+| Settings on the updated Kiri build with local example release metadata and Compose commands | [Light](light/13-updates.png) | [Dark](dark/13-updates.png) |

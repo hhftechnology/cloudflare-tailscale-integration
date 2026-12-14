@@ -24,7 +24,7 @@
   <img src="docs/screenshots/light/01-dashboard.png" alt="Dashboard showing four services, five active private routes and two Tailscale identities">
 </picture>
 
-<p align="center"><sub>Full-page captures from Kiri with example services and an isolated Tailscale control server. The Cloudflare connector is deliberately stopped. <a href="docs/screenshots/README.md">Browse all 12 screens in both themes</a>.</sub></p>
+<p align="center"><sub>Full-page captures from Kiri with example services and an isolated Tailscale control server. The Cloudflare connector is deliberately stopped. <a href="docs/screenshots/README.md">Browse all 13 screens in both themes</a>.</sub></p>
 
 ## What can I share?
 
@@ -84,7 +84,7 @@ docker --context kiri compose -f docker-compose.example.yml up -d --pull always 
 
 </details>
 
-The setup token is only for creating the first administrator. The master key unlocks saved secrets. Enter provider credentials later on the connector form. Do not paste the master key into a browser.
+The setup token must be at least 32 characters for the first administrator. Complete setup on loopback or through a local SSH forward. The Tailscale management listener does not expose setup. The master key unlocks saved secrets. Enter provider credentials later on the connector form. Do not paste the master key into a browser.
 
 ### Connect your app
 
@@ -190,7 +190,7 @@ Select **Connectors → Add connector → Cloudflare**. Choose the owner before 
 
 **To import an existing tunnel**, first save it with Cloudflare dashboard ownership, the three IDs and a scoped API token. Apply that draft. With no open draft, select **Preview import**. Review the saved snapshot, hostnames and warnings. Unsupported rules or remote changes block adoption. Apply the import separately before editing routes.
 
-**To protect a hostname**, choose **Services → Add route**, select the managed tunnel and enter the hostname. Keep **Require Cloudflare Access** and select an existing reusable Allow policy. Check the sign-in challenge in a private window, then test with an approved identity.
+**To protect a hostname**, choose **Services → Add route**, select the managed tunnel and enter the hostname. Keep **Require Cloudflare Access** and select an existing reusable Allow policy. Manage Service Auth policies externally. Check the sign-in challenge in a private window, then test with an approved identity.
 
 **To publish without sign-in**, choose **Public without sign-in** and select an existing Bypass policy. An admin must confirm the hostname at review. This exposes the application to the public. The manager leaves shared policies unchanged. Remove managed hostnames in a reviewed change before removing the tunnel.
 
@@ -290,6 +290,22 @@ If startup fails, check `docker compose -f docker-compose.example.yml logs manag
 | A public route cannot be saved | Check for an existing reusable Bypass policy in the tunnel’s account. |
 | An apply was interrupted | Inspect **Operations** and the provider before retrying. Preserve the old data volume and key. |
 
+## Check for updates
+
+Open **Settings → Updates** to compare installed versions with the latest HHF release and both upstream projects. The dashboard distinguishes a newer connector awaiting packaging from a published image you can install. Security labels require an identified fix in the release metadata. **Unable to verify** means a check failed or the last result is stale.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/13-updates.png">
+  <img src="docs/screenshots/light/13-updates.png" alt="Settings showing manager, cloudflared and Tailscale versions and copyable Compose commands with example release data">
+</picture>
+
+The manager reads public GitHub releases and the HHF `release.json` asset on startup and every 12 hours. It sends no dashboard or provider credentials. Admins can refresh manually once per minute. Set `CTI_UPDATE_CHECKS=off` to disable these outbound checks. The manager never runs the displayed commands.
+
+1. Back up your volume and master key. Choose the correct Docker host, including **Kiri · PowerShell 7** on Windows. A version pin or `dev` selection remains in place until you explicitly switch tags.
+2. Copy the commands into the original project directory. Preserve the Compose project name, registry, application networks and all custom overlays. Pull and recreate the manager to update both embedded connectors.
+3. With advanced workers, also pull the matching agent and worker, resolve the worker's local image ID and persist `CTI_WORKER_IMAGE`. The commands save image settings to `.local/images.env`. Include that file with `--env-file .local/images.env` after your existing environment files on later Compose runs. Remove stale shell overrides.
+4. Check manager health and **Operations**. The agent reconciles enabled workers with the new image and retains identity volumes. Verify each worker with `docker inspect --format '{{.Image}}' WORKER_CONTAINER` against the saved image ID and test an actual private route.
+
 ## Images and releases
 
 Docker Hub and GHCR publish Linux amd64 and arm64 builds. Use `hhftechnology/cloudflare-tailscale-integration` or prefix it with `ghcr.io/`.
@@ -306,6 +322,8 @@ Compose defaults to `latest`. Set `CTI_TAG=v0.1.0` to pin the first release. Use
 
 Developers perform live provider checks before merging. Keep those credentials outside GitHub Actions. Once CI passes, merging `dev` into `main` promotes the same image digests from the successful development build and publishes a [GitHub release](https://github.com/hhftechnology/cloudflare-tailscale-integration/releases) with notes and a cumulative [changelog](CHANGELOG.md). The first release is `v0.1.0`. Each later merge increments the patch number. If the dev build is still running, wait for it to finish and rerun the failed release job.
 
+The [connector updater](.github/workflows/components.yml) checks stable upstream releases every six hours and supports manual runs from `main`. It maintains one draft PR against `dev`, updates the pinned Go sources and checksums, and starts CI on the automation branch. Review security advisories and test the build before merging. Each HHF release includes `release.json` with component versions, commit IDs, verified image digests and recorded fixes.
+
 ## Develop and test
 
 The Go server embeds the React 19 and Vite 8 build. The UI uses [Nathan Sanders' Yet Another Design System](web/yads/README.md). Use Go 1.27.5, Node 24, pnpm 12.15.0 and sandboxed Chrome.
@@ -321,7 +339,8 @@ pnpm test
 pnpm run build
 pnpm exec playwright --version
 cd ..
-node --test scripts/release.test.mjs
+node scripts/components.mjs --check
+node --test scripts/*.test.mjs
 ```
 
 Build the packaged app from the repository root on Kiri. To test edits, use the local tag with Compose and a disposable project and secrets.

@@ -38,7 +38,7 @@ function NodeFields({ node }: { node?: Connector }) {
         hint={
           node
             ? "Leave blank to keep the saved key."
-            : "Optional for an existing identity."
+            : "Required for a new identity unless the connector is disabled."
         }
       />
     </>
@@ -384,7 +384,7 @@ export function RouteEditor({
   const matching = policies.filter((p) =>
     bypass
       ? p.decision.toLowerCase() === "bypass"
-      : ["allow", "non_identity"].includes(p.decision.toLowerCase()),
+      : p.decision.toLowerCase() === "allow",
   );
   return (
     <Form
@@ -474,7 +474,7 @@ export function RouteEditor({
             hint={
               bypass
                 ? "Choose an existing Bypass policy for this hostname."
-                : "Use a reusable policy in the tunnel’s account."
+                : "Use a reusable Allow policy. Service Auth requires external management."
             }
           />
         </>

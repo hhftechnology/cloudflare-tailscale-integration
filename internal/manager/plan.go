@@ -171,6 +171,9 @@ func (s *Server) preview(ctx context.Context, st *system, u *auth.User) (any, er
 	if err := validate(d); err != nil {
 		return nil, invalid(err.Error())
 	}
+	if err := s.Runtime.enrollment(before, d); err != nil {
+		return nil, invalid(err.Error())
+	}
 	rev := &review{uid(), before.Version, u.ID, time.Now(), []string{}, map[string]cf.Snapshot{}}
 	warnings := append([]string{}, st.Notices...)
 	for _, old := range before.Connectors {
@@ -231,8 +234,9 @@ func (s *Server) preview(ctx context.Context, st *system, u *auth.User) (any, er
 			}
 		}
 	}
+	rev.At = time.Now()
 	st.Review = rev
-	return reply{"reviewId": rev.ID, "changes": describeChanges(before, d), "warnings": warnings, "publicHosts": rev.Public}, s.save(st)
+	return reply{"reviewId": rev.ID, "expiresAt": rev.At.Add(10 * time.Minute), "changes": describeChanges(before, d), "warnings": warnings, "publicHosts": rev.Public}, s.save(st)
 }
 
 type applyInput struct {

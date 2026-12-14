@@ -29,6 +29,7 @@ type record struct {
 }
 
 type application struct {
+	appSettings
 	ID, Name, Domain, Type string
 	Updated                string   `json:"updated_at"`
 	Domains                []string `json:"self_hosted_domains"`
@@ -38,6 +39,20 @@ type application struct {
 	}
 	PreflightBypass bool `json:"options_preflight_bypass"`
 	Policies        []Policy
+}
+
+// Preserve reviewed settings that Cloudflare would otherwise reset on PUT.
+// Pointers distinguish false and empty lists from absent properties.
+type appSettings struct {
+	SessionDuration          string    `json:"session_duration,omitempty"`
+	AllowedIDPs              *[]string `json:"allowed_idps,omitempty"`
+	AutoRedirect             *bool     `json:"auto_redirect_to_identity,omitempty"`
+	LauncherVisible          *bool     `json:"app_launcher_visible,omitempty"`
+	AllowAuthenticateViaWarp *bool     `json:"allow_authenticate_via_warp,omitempty"`
+	HTTPOnly                 *bool     `json:"http_only_cookie_attribute,omitempty"`
+	SameSite                 string    `json:"same_site_cookie_attribute,omitempty"`
+	PathCookie               *bool     `json:"path_cookie_attribute,omitempty"`
+	BindingCookie            *bool     `json:"enable_binding_cookie,omitempty"`
 }
 
 type configuration struct {
@@ -61,9 +76,62 @@ type Snapshot struct {
 	Records                               []record
 	Policies                              []policyState
 	OwnedApps, OwnedRecords               map[string]bool
+	index                                 *lookup
+}
+
+type lookup struct {
+	records  map[string][]record
+	apps     map[string][]application
+	policies map[string]policyState
+}
+
+// Index the exact hosts for this pass only. Wildcards and paths must still
+// participate in overlap detection, even alongside an exact match.
+func (s Snapshot) indexed() Snapshot {
+	if s.index != nil {
+		return s
+	}
+	i := &lookup{map[string][]record{}, map[string][]application{}, map[string]policyState{}}
+	for _, d := range s.Records {
+		if strings.ContainsAny(d.Name, "*?[/\\:") {
+			i.records = nil
+			break
+		}
+		name := canonical(d.Name)
+		i.records[name] = append(i.records[name], d)
+	}
+	for _, a := range s.Apps {
+		host := canonical(a.Domain)
+		if host == "" || strings.ContainsAny(host, "*?[/\\:") ||
+			slices.ContainsFunc(a.Domains, func(d string) bool { return canonical(d) != host }) {
+			i.apps = nil
+			break
+		}
+		for _, d := range a.Destinations {
+			if canonical(d.URI) != host {
+				i.apps = nil
+				break
+			}
+		}
+		if i.apps == nil {
+			break
+		}
+		i.apps[host] = append(i.apps[host], a)
+	}
+	for _, p := range s.Policies {
+		i.policies[p.ID] = p
+	}
+	s.index = i
+	return s
 }
 
 func same(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	if _, ok := a.(json.RawMessage); !ok {
+		return false
+	}
 	normalized := func(v any) any {
 		raw, _ := json.Marshal(v)
 		decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -74,7 +142,14 @@ func same(a, b any) bool {
 	}
 	return reflect.DeepEqual(normalized(a), normalized(b))
 }
-func (s Snapshot) Equal(other Snapshot) bool { return same(s, other) }
+func (s Snapshot) Equal(other Snapshot) bool {
+	s.index, other.index = nil, nil
+	if !same(s.Config, other.Config) {
+		return false
+	}
+	s.Config, other.Config = nil, nil
+	return reflect.DeepEqual(s, other)
+}
 
 func (c *Client) readConfig(ctx context.Context) (configuration, error) {
 	var cfg configuration
@@ -114,22 +189,11 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 	s := Snapshot{Version: *cfg.Version, AccountID: c.account, TunnelID: c.tunnel, ZoneID: c.zone, ZoneName: zone.Name,
 		Config: cfg.Config, Routes: []Route{}, Warnings: []string{}, OwnedApps: map[string]bool{}, OwnedRecords: map[string]bool{},
 		DenyUnmatched: org.Deny == nil || (*org.Deny && !slices.Contains(org.Exempt, zone.Name))}
-	if s.Policies, err = list[policyState](ctx, c, c.access()+"/policies"); err != nil {
-		return Snapshot{}, fmt.Errorf("list Access policies: %w", err)
-	}
-	if s.Apps, err = list[application](ctx, c, c.access()+"/apps"); err != nil {
-		return Snapshot{}, fmt.Errorf("list Access applications: %w", err)
+	if err = c.refreshAccess(ctx, &s); err != nil {
+		return Snapshot{}, err
 	}
 	if s.Records, err = list[record](ctx, c, c.dns()); err != nil {
 		return Snapshot{}, fmt.Errorf("list DNS records: %w", err)
-	}
-	for _, a := range s.Apps {
-		if !validID.MatchString(a.ID) {
-			return Snapshot{}, errResponse
-		}
-		if a.Name != "" && a.Name == c.marker("access", canonical(a.Domain)) {
-			s.OwnedApps[a.ID] = true
-		}
 	}
 	for _, d := range s.Records {
 		if !validID.MatchString(d.ID) || d.Name == "" {
@@ -139,8 +203,31 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 			s.OwnedRecords[d.ID] = true
 		}
 	}
+	s = s.indexed()
 	s.inspect()
+	s.index = nil
 	return s, nil
+}
+
+func (c *Client) refreshAccess(ctx context.Context, s *Snapshot) error {
+	var err error
+	s.index = nil
+	if s.Policies, err = list[policyState](ctx, c, c.access()+"/policies"); err != nil {
+		return fmt.Errorf("list Access policies: %w", err)
+	}
+	if s.Apps, err = list[application](ctx, c, c.access()+"/apps"); err != nil {
+		return fmt.Errorf("list Access applications: %w", err)
+	}
+	s.OwnedApps = map[string]bool{}
+	for _, a := range s.Apps {
+		if !validID.MatchString(a.ID) {
+			return errResponse
+		}
+		if a.Name != "" && a.Name == c.marker("access", canonical(a.Domain)) {
+			s.OwnedApps[a.ID] = true
+		}
+	}
+	return nil
 }
 
 func canonical(name string) string { return strings.ToLower(strings.TrimSuffix(name, ".")) }
@@ -153,6 +240,9 @@ func overlaps(name, host string) bool {
 
 func (s Snapshot) recordFor(host string) (*record, error) {
 	var found *record
+	if s.index != nil && s.index.records != nil {
+		s.Records = s.index.records[host]
+	}
 	for _, d := range s.Records {
 		if !overlaps(d.Name, host) {
 			continue
@@ -169,6 +259,9 @@ func (s Snapshot) recordFor(host string) (*record, error) {
 // happens to match. A path override can make part of the origin public.
 func (s Snapshot) appFor(host string) (*application, error) {
 	var found *application
+	if s.index != nil && s.index.apps != nil {
+		s.Apps = s.index.apps[host]
+	}
 	for _, a := range s.Apps {
 		names := slices.Clone(a.Domains)
 		if a.Domain != "" {
@@ -204,6 +297,9 @@ func (s Snapshot) appFor(host string) (*application, error) {
 }
 
 func (s Snapshot) policy(id string) policyState {
+	if s.index != nil {
+		return s.index.policies[id]
+	}
 	for _, p := range s.Policies {
 		if p.ID == id {
 			return p
@@ -223,6 +319,9 @@ func (s Snapshot) exposure(host string) (string, string, error) {
 		return "public", "", nil
 	}
 	p := s.policy(a.Policies[0].ID)
+	if p.Decision == "non_identity" {
+		return "", "", errors.New("Service Auth is not a user sign-in policy. Choose a reusable Allow policy or manage this hostname externally")
+	}
 	if p.access() == "" || (a.Policies[0].Decision != "" && p.Decision != a.Policies[0].Decision) {
 		return "", "", errors.New("Access policy unavailable or unsupported")
 	}

@@ -145,9 +145,10 @@ func New(db *sql.DB, key []byte) (*Auth, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(setup) >= 32 {
-			a.setupDigest = a.mac("setup", setup)
+		if len(setup) < 32 {
+			return nil, errors.New("CTI_SETUP_TOKEN must be at least 32 characters for initial setup")
 		}
+		a.setupDigest = a.mac("setup", setup)
 	}
 	return a, tx.Commit()
 }

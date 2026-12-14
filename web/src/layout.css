@@ -272,6 +272,20 @@
     margin-inline-end: 0.5rem;
   }
 }
+.update-commands {
+  max-inline-size: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-canvas);
+  border-radius: var(--shape-container-inner);
+  padding: 1rem;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+.summary.version-card {
+  align-content: start;
+  gap: 0.5rem;
+}
 @media (max-width: 62rem) {
   .service-head {
     grid-template-columns: minmax(0, 1fr) auto;

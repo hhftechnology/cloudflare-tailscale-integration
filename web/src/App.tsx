@@ -21,6 +21,7 @@ import {
   RotateCw,
   Search,
   Server,
+  Settings,
   Square,
   Sun,
   Trash2,
@@ -52,6 +53,7 @@ import { endpoint, ImportTunnel, Review } from "./Review";
 import { Badge, Banner, Brand, Button, Dialog, Form, Status } from "./ui";
 
 import { Overview, ProjectLinks, Footer } from "./Overview";
+import { Updates, UpdateBanner, useUpdates } from "./Updates";
 
 export function App() {
   const [session, setSession] = useState<Session>();
@@ -109,6 +111,7 @@ const tabs = {
   Connectors: Cable,
   Operations: Activity,
   Users,
+  Settings,
 };
 type Page = keyof typeof tabs;
 type Modal = { title: string; content: ReactNode };
@@ -185,6 +188,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
   const generation = useRef(0);
   const admin = user.role === "admin",
     edit = admin || user.role === "operator";
+  const updates = useUpdates(api);
   const draft = edit ? state?.draft : undefined;
   const editing = !!draft && !activeView;
   useEffect(() => {
@@ -419,8 +423,17 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
         </article>
       );
     }
+    if (page === "Settings") return <Updates {...updates} admin={admin} />;
     if (page === "Dashboard")
-      return <Overview state={state} navigate={navigate} />;
+      return (
+        <>
+          <UpdateBanner
+            status={updates.status}
+            open={() => navigate("Settings")}
+          />
+          <Overview state={state} navigate={navigate} />
+        </>
+      );
     if (page === "Services") {
       const q = search.trim().toLowerCase();
       const services = config.services.filter((s) =>
@@ -604,16 +617,6 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
                   </div>
                 </div>
                 {live?.error && <div className="row problem">{live.error}</div>}
-                {live?.authURL && /^https:\/\//.test(live.authURL) && admin && (
-                  <a
-                    className="row"
-                    href={live.authURL}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Authenticate Tailscale identity
-                  </a>
-                )}
                 {live && (
                   <div className="row line">
                     <Button

@@ -389,7 +389,7 @@ test("configured services share private identities and stay searchable on mobile
   await logout(page);
 });
 
-test("retry preserves successful results when a new identity lacks an enrollment key", async ({
+test("blocks a missing key and preserves successful results when the optional agent is absent", async ({
   page,
 }) => {
   const { button, fill } = await login(page);
@@ -397,13 +397,29 @@ test("retry preserves successful results when a new identity lacks an enrollment
   await button("Add connector").click();
   await fill("Connector name", "Unenrolled");
   await fill("Node hostname", "missing-key");
-  // The Go runtime refuses fresh state without an auth key before starting tsnet.
   await button("Save draft").click();
+  await expect(
+    page.getByText(/needs a Tailscale enrollment key/),
+  ).toBeVisible();
+  expect((await state(page)).draft).toBeUndefined();
+  await page.keyboard.press("Escape");
+  // This fixture has no Docker socket or worker agent. No enrollment leaves it.
+  const config = writable(await state(page));
+  config.connectors.push({
+    id: "agent-test",
+    name: "Unenrolled",
+    hostname: "missing-agent",
+    kind: "advanced",
+    enabled: true,
+    authKey: "synthetic",
+  });
+  expect((await post(page, "draft", config)).ok()).toBeTruthy();
+  await button("Refresh state").click();
   await reviewAndApply(page, "partial");
   const initial = (await state(page)).operations[0]!;
   await expect(
     page
-      .getByText("supply an enrollment key for a new identity", { exact: true })
+      .getByText("restricted agent is not configured", { exact: true })
       .first(),
   ).toBeVisible();
   const successes = initial.results.filter((r) => r.status === "success");
@@ -427,9 +443,88 @@ test("retry preserves successful results when a new identity lacks an enrollment
   await button("Connectors").click();
   await button("Remove Unenrolled").click();
   await button("Remove from draft").click();
-  await reviewAndApply(page, "success");
+  // Removal must stay outstanding until the agent confirms it. A disconnected
+  // manager cannot assume that a worker doesn't exist on a different host.
+  await reviewAndApply(page, "partial");
+  expect((await state(page)).operations[0]?.results).toContainEqual(
+    expect.objectContaining({
+      id: "agent-test",
+      status: "failed",
+      error: "restricted agent is not configured",
+    }),
+  );
   expect(
     (await state(page)).connectors.some((c) => c.name === "Unenrolled"),
   ).toBe(false);
+  await logout(page);
+});
+
+test("settings reports update status without modifying the deployment", async ({
+  page,
+}) => {
+  const { button } = await login(page);
+  await button("Settings").click();
+  await expect(
+    page.getByRole("heading", { name: "Updates", exact: true }),
+  ).toBeVisible();
+  const response = await page.request.get("/api/v1/updates");
+  expect(response.ok()).toBeTruthy();
+  const status = await response.json();
+  await expect(
+    page
+      .getByRole("heading", { name: "cloudflared", exact: true })
+      .locator(".."),
+  ).toContainText("Installed " + status.installed.cloudflared);
+  if (status.disabled) {
+    await expect(page.getByText("Update checks disabled")).toBeVisible();
+    await expect(button("Check for updates")).toHaveCount(0);
+    // Local release metadata fixture. Verify the normal, offline and
+    // available states without sending requests to external providers.
+    const installed = { ...status.installed, manager: "0.1.0" };
+    let report = {
+      ...status,
+      disabled: false,
+      verified: true,
+      installed,
+      latest: installed,
+      upstream: installed,
+      lastSuccess: new Date().toISOString(),
+      project: "hhf-manager",
+      tag: "latest",
+    };
+    await page.route("**/api/v1/updates", (route) =>
+      route.fulfill({ json: report }),
+    );
+    await page.reload();
+    await expect(page.getByText("Up to date")).toBeVisible();
+    await expect(button("Copy commands")).toBeVisible();
+    for (const theme of ["dark", "light"]) {
+      const toggle = button(theme === "dark" ? "Dark theme" : "Light theme");
+      if (await toggle.isVisible()) await toggle.click();
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: "test-results/updates-" + theme + ".png",
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+    report = { ...report, verified: false };
+    await button("Check for updates").click();
+    await expect(page.getByText("Unable to verify")).toBeVisible();
+    await expect(button("Copy commands")).toHaveCount(0);
+    report = {
+      ...report,
+      verified: true,
+      latest: { ...installed, manager: "0.1.1" },
+    };
+    await button("Check for updates").click();
+    await button("Dashboard").click();
+    await expect(page.getByText("Update available")).toBeVisible();
+    await button("View updates").click();
+    await expect(button("Copy commands")).toBeVisible();
+  } else {
+    await button("Check for updates").click();
+    await expect(button("Check for updates")).toBeEnabled();
+  }
   await logout(page);
 });

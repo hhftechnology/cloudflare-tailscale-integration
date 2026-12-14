@@ -4,6 +4,64 @@
  */
 
 export interface paths {
+    "/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Cached release status */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UpdateStatus"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            responses: {
+                /** @description Admin refresh */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UpdateStatus"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/session": {
         parameters: {
             query?: never;
@@ -1161,6 +1219,29 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Versions: {
+            manager: string;
+            cloudflared: string;
+            tailscale: string;
+            revision?: string;
+            digests?: {
+                [key: string]: string;
+            };
+            fixes?: string[];
+        };
+        UpdateStatus: {
+            installed: components["schemas"]["Versions"];
+            latest?: components["schemas"]["Versions"];
+            upstream?: components["schemas"]["Versions"];
+            /** Format: date-time */
+            lastSuccess?: string;
+            verified: boolean;
+            disabled: boolean;
+            advanced: boolean;
+            tag: string;
+            registry: string;
+            project?: string;
+        };
         User: {
             id: string;
             username: string;
@@ -1208,7 +1289,6 @@ export interface components {
             acceptDNS?: boolean;
             readonly status?: string;
             readonly error?: string;
-            readonly authURL?: string;
         };
         Route: {
             id: string;
@@ -1239,6 +1319,8 @@ export interface components {
             operations: components["schemas"]["Operation"][];
         };
         Preview: {
+            /** Format: date-time */
+            expiresAt?: string;
             reviewId: string;
             changes: string[];
             warnings: string[];

@@ -1,0 +1,94 @@
+import { expect, it, vi, afterEach } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { availability, commands, Updates, UpdateBanner } from "../src/Updates";
+import type { UpdateStatus } from "../src/api";
+
+const installed = {
+  manager: "0.1.9",
+  cloudflared: "2026.12.0",
+  tailscale: "1.106.5",
+  revision: "a".repeat(40),
+};
+const fixture: UpdateStatus = {
+  verified: true,
+  disabled: false,
+  installed,
+  latest: installed,
+  upstream: installed,
+  lastSuccess: new Date().toISOString(),
+  advanced: false,
+  tag: "latest",
+  registry: "",
+  project: "my-project",
+};
+afterEach(cleanup);
+
+it("distinguishes released, pending, stale and unverified versions", () => {
+  expect(availability(fixture)).toBe("Up to date");
+  expect(
+    availability({
+      ...fixture,
+      upstream: { ...installed, tailscale: "1.108.0" },
+    }),
+  ).toMatch(/awaiting/);
+  const latest = { ...installed, manager: "0.1.10" };
+  expect(availability({ ...fixture, latest })).toBe("Update available");
+  expect(
+    availability({
+      ...fixture,
+      latest: { ...latest, fixes: ["Verified fix"] },
+    }),
+  ).toMatch(/^Security/);
+  expect(availability({ ...fixture, verified: false, latest })).toBe(
+    "Unable to verify",
+  );
+  expect(availability({ ...fixture, lastSuccess: "2025-01-01" })).toBe(
+    "Unable to verify",
+  );
+});
+it("uses the chosen project, registry, Kiri and matching immutable worker image", () => {
+  const simple = commands(fixture, false, "dev");
+  expect(simple).toContain("compose -p my-project");
+  expect(simple).not.toContain("agent");
+  const worker = commands(
+    {
+      ...fixture,
+      advanced: true,
+      registry: "ghcr.io/hhftechnology/cloudflare-tailscale-integration",
+    },
+    true,
+    "v0.1.10",
+  );
+  for (const word of [
+    "--context kiri",
+    "ghcr.io/",
+    "v0.1.10-worker",
+    "CTI_WORKER_IMAGE",
+    "compose.advanced.yml",
+    ".local/images.env",
+    "image inspect",
+    "pull agent manager",
+  ])
+    expect(worker).toContain(word);
+  expect(commands(fixture, true, "dev;echo")).toBe("");
+  expect(commands({ ...fixture, registry: "test;echo" }, true, "dev")).toBe("");
+});
+it("only an admin can request a refresh or copy deployment commands", async () => {
+  const refresh = vi.fn();
+  const view = render(
+    <Updates admin={false} status={fixture} busy={false} refresh={refresh} />,
+  );
+  expect(screen.queryByText("Check for updates")).toBeNull();
+  expect(screen.queryByText("Copy commands")).toBeNull();
+  view.rerender(
+    <Updates admin status={fixture} busy={false} refresh={refresh} />,
+  );
+  await userEvent.click(screen.getByText("Check for updates"));
+  expect(refresh).toHaveBeenCalledWith(true);
+  expect(screen.getByText("Copy commands")).toBeDefined();
+  view.rerender(
+    <UpdateBanner status={{ ...fixture, verified: false }} open={refresh} />,
+  );
+  expect(screen.getByText("Unable to verify")).toBeDefined();
+});

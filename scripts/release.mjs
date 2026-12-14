@@ -64,7 +64,7 @@ function command(file, ...args) {
   }).trim();
 }
 
-export function promote({ repo, head, source, tag, dir }, run) {
+function candidates({ repo, head, source, tag, dir }, run) {
   if (!sha.test(source) || !semver.test(tag)) throw Error("Invalid candidate");
   const tree = run(
     "gh",
@@ -111,6 +111,10 @@ export function promote({ repo, head, source, tag, dir }, run) {
       targets.push({ image, ref, suffix, digest });
     }
   }
+  return targets;
+}
+
+function promote(repo, tag, targets, run) {
   // Keep the last shell-based image reachable on both registries before
   // replacing latest. The digest was identical on Docker Hub and GHCR.
   if (tag === "v0.1.0") {
@@ -223,6 +227,37 @@ export function release(env = process.env, run = command) {
         "))"
       );
     });
+  const dir = mkdtempSync(join(tmpdir(), "hhf-release-"));
+  const targets =
+    env.PROMOTE_IMAGES === "true"
+      ? candidates({ repo, head, source, tag, dir }, run)
+      : [];
+  const pins = JSON.parse(
+    readFileSync(
+      new URL("../internal/updates/components.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const digests = Object.fromEntries(
+    targets
+      .filter((t) => t.image === repo)
+      .map((t) => [t.suffix.slice(1) || "manager", t.digest]),
+  );
+  const metadata = join(dir, "release.json");
+  writeFileSync(
+    metadata,
+    JSON.stringify(
+      {
+        ...pins,
+        manager: tag.slice(1),
+        revision: source,
+        merge: head,
+        digests,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
   const notes =
     own?.body ??
     [
@@ -241,6 +276,23 @@ export function release(env = process.env, run = command) {
       "## Changes",
       "",
       ...changes,
+      "",
+      "## Components",
+      "",
+      "- [cloudflared " +
+        pins.cloudflared +
+        "](https://github.com/cloudflare/cloudflared/releases/tag/" +
+        pins.cloudflared +
+        ")",
+      "- [Tailscale " +
+        pins.tailscale +
+        "](https://github.com/tailscale/tailscale/releases/tag/v" +
+        pins.tailscale +
+        ") for embedded nodes and advanced workers",
+      ...pins.fixes.map((f) => "- Security fix — " + f),
+      ...Object.entries(digests).map(
+        ([part, digest]) => "- " + part + " `" + digest + "`",
+      ),
       "",
       "[Compare changes](" + repoURL + "/compare/" + from + "..." + head + ")",
       "",
@@ -266,7 +318,6 @@ export function release(env = process.env, run = command) {
         .trim()
         .replace(/^## /gm, "### "),
   );
-  const dir = mkdtempSync(join(tmpdir(), "hhf-release-"));
   const asset = join(dir, "CHANGELOG.md");
   writeFileSync(
     asset,
@@ -288,9 +339,8 @@ export function release(env = process.env, run = command) {
       "--notes-file",
       notesFile,
     );
-  gh("release", "upload", tag, asset, "--clobber");
-  if (env.PROMOTE_IMAGES === "true")
-    promote({ repo, head, source, tag, dir }, run);
+  gh("release", "upload", tag, asset, metadata, "--clobber");
+  if (targets.length) promote(repo, tag, targets, run);
   gh("release", "edit", tag, "--draft=false", "--latest");
   return "Published " + repoURL + "/releases/tag/" + tag;
 }

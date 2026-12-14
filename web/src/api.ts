@@ -4,6 +4,7 @@ type Models = components["schemas"];
 export type Session = Models["Session"];
 export type User = Models["User"];
 export type State = Models["State"];
+export type UpdateStatus = Models["UpdateStatus"];
 export type Service = Models["Service"];
 export type Connector = Models["Connector"];
 export type Route = Models["Route"];
@@ -86,7 +87,7 @@ export function writable(config: Draft): Draft {
     version: config.version,
     services: config.services,
     connectors: config.connectors.map(
-      ({ status, error, authURL, ...rest }) => rest,
+      ({ status, error, ...rest }) => rest,
     ),
     routes: config.routes.map(({ status, error, ...rest }) => rest),
   };

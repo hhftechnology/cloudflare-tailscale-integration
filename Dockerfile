@@ -24,8 +24,11 @@ COPY cmd/ cmd/
 
 FROM source AS build-manager
 ARG TARGETARCH
+ARG CTI_VERSION=dev
+ARG CTI_REVISION
 COPY --from=ui /src/web/dist/ cmd/manager/public/
-RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/manager ./cmd/manager
+RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=readonly -trimpath \
+    -ldflags="-s -w -X github.com/hhftechnology/cloudflare-tailscale-integration/internal/updates.Version=$CTI_VERSION -X github.com/hhftechnology/cloudflare-tailscale-integration/internal/updates.Revision=$CTI_REVISION" -o /out/manager ./cmd/manager
 
 FROM source AS build-agent
 ARG TARGETARCH

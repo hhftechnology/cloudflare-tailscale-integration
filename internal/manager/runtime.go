@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,11 +38,13 @@ type Runtime struct {
 	dial       func(context.Context, string, string) (net.Conn, error)
 	controlURL func(string) string
 	dir        string
-	actions    sync.Mutex
+	actions    sync.RWMutex
+	locks      sync.Map
 	nodes      map[string]*instance
 	mu         sync.RWMutex
 	states     map[string]string
 	logs       map[string][]string
+	logMu      sync.Mutex
 	worker     worker
 }
 
@@ -49,24 +52,72 @@ func NewRuntime(dir string) *Runtime {
 	return &Runtime{dir: dir, worker: NewWorker(), dial: (&net.Dialer{Timeout: 10 * time.Second, ControlContext: guardDial}).DialContext, controlURL: func(string) string { return os.Getenv("CTI_TS_CONTROL_URL") }, nodes: map[string]*instance{}, states: map[string]string{}, logs: map[string][]string{}}
 }
 func (r *Runtime) event(id, state, msg string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if state != "" {
+		r.mu.Lock()
 		r.states[id] = state
+		r.mu.Unlock()
 	}
 	if msg == "" {
 		return
 	}
-	logs := append(r.logs[id], time.Now().UTC().Format(time.RFC3339)+" "+msg)
-	if len(logs) > 100 {
-		logs = logs[len(logs)-100:]
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	logs := r.logs[id]
+	if len(logs) == 100 {
+		copy(logs, logs[1:])
+		logs = logs[:99]
 	}
-	r.logs[id] = logs
+	r.logs[id] = append(logs, time.Now().UTC().Format(time.RFC3339)+" "+msg)
 }
 func (r *Runtime) Logs(id string) []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
 	return append([]string{}, r.logs[id]...)
+}
+
+func (r *Runtime) enrollment(before, desired Config) error {
+	for _, x := range desired.Connectors {
+		if !x.Enabled || x.Kind == "cloudflare" || strings.TrimSpace(x.AuthKey) != "" {
+			continue
+		}
+		// Advanced state is private to the agent. An existing worker can
+		// restart without sending its enrollment secret back to the manager.
+		if x.Kind == "advanced" && before.connector(x.ID).Enabled {
+			continue
+		}
+		if x.Kind == "tailscale" {
+			info, err := os.Stat(filepath.Join(r.dir, "nodes", x.ID, "tailscaled.state"))
+			if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				continue
+			}
+		}
+		return fmt.Errorf("%s needs a Tailscale enrollment key. Supply a key or disable the connector", x.Name)
+	}
+	return nil
+}
+
+func (r *Runtime) setInstance(id string, n *instance) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n == nil {
+		delete(r.nodes, id)
+	} else {
+		r.nodes[id] = n
+	}
+}
+
+func (r *Runtime) destinationFailure(id string, port int) func() {
+	var mu sync.Mutex
+	var last time.Time
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(last) < 30*time.Second {
+			return
+		}
+		last = time.Now()
+		r.event(id, "", fmt.Sprintf("Destination unavailable on port %d", port))
+	}
 }
 func (r *Runtime) Status(id string) string {
 	r.mu.RLock()
@@ -86,8 +137,14 @@ func (r *Runtime) Close() {
 }
 
 func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) (err error) {
-	r.actions.Lock()
-	defer r.actions.Unlock()
+	r.actions.RLock()
+	defer r.actions.RUnlock()
+	lock, _ := r.locks.LoadOrStore(x.ID, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	defer func() {
 		if err != nil {
 			r.event(x.ID, "failed", err.Error())
@@ -103,10 +160,12 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 		r.event(x.ID, r.worker.Status(x.ID), "Agent verified worker state")
 		return nil
 	}
+	r.mu.RLock()
 	old := r.nodes[x.ID]
+	r.mu.RUnlock()
 	if old != nil && (old.settings != x || restart || !x.Enabled || old.node == nil && r.Status(x.ID) != "active") {
 		old.stop()
-		delete(r.nodes, x.ID)
+		r.setInstance(x.ID, nil)
 		old = nil
 	}
 	if !x.Enabled {
@@ -133,7 +192,7 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 			}
 			node.Close()
 		}
-		r.nodes[x.ID] = old
+		r.setInstance(x.ID, old)
 	}
 	wanted := map[int]string{}
 	for _, rt := range c.bindings(x.ID) {
@@ -159,7 +218,7 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 		}
 		link, cancel := context.WithCancel(context.Background())
 		old.ports[p] = binding{target, func() { cancel(); ln.Close() }}
-		go serveTCP(link, ln, target, r.dial, func() { r.event(x.ID, "", "Destination unavailable") })
+		go serveTCP(link, ln, target, r.dial, r.destinationFailure(x.ID, p))
 	}
 	r.event(x.ID, "active", fmt.Sprintf("Serving %d private listeners", len(wanted)))
 	return nil
@@ -306,7 +365,7 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	done := make(chan struct{})
 	ready := make(chan struct{})
 	var signal sync.Once
-	r.nodes[x.ID] = &instance{settings: x, stop: func() { cancel(); <-done }}
+	r.setInstance(x.ID, &instance{settings: x, stop: func() { cancel(); <-done }})
 	go func() {
 		defer close(done)
 		defer os.Remove(name)
@@ -374,6 +433,6 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	}
 	cancel()
 	<-done
-	delete(r.nodes, x.ID)
+	r.setInstance(x.ID, nil)
 	return errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access.")
 }

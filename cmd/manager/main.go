@@ -111,6 +111,7 @@ func run() error {
 	})
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	go s.Updates.Run(ctx)
 	mgmt, err := secret("CTI_MANAGEMENT_AUTH_KEY")
 	if err != nil {
 		return err

@@ -16,16 +16,20 @@ import (
 
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/auth"
 	cf "github.com/hhftechnology/cloudflare-tailscale-integration/internal/cloudflare"
+	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/updates"
 	_ "modernc.org/sqlite"
 )
 
 type Server struct {
+	Updates *updates.Checker
 	Handler *http.ServeMux
 	Auth    *auth.Auth
 	Runtime *Runtime
 	*store
 	key        []byte
-	edit       sync.Mutex
+	edit       sync.RWMutex
+	controls   sync.Map
+	pauseWrite sync.Mutex
 	ctx        context.Context
 	cancel     context.CancelFunc
 	background sync.WaitGroup
@@ -129,6 +133,7 @@ func Open(dir string, key []byte) (*Server, error) {
 			return nil, err
 		}
 	}
+	s.Updates = updates.New()
 	s.routes()
 	ok = true
 	return s, nil
@@ -163,20 +168,29 @@ func (s *Server) Restore() error {
 				}
 			}
 		}
+		var starting sync.WaitGroup
+		slots := make(chan struct{}, 4)
+		var results sync.Mutex
 		for _, c := range st.Current.Connectors {
 			if s.ctx.Err() != nil {
-				return
+				break
 			}
 			if st.Paused[c.ID] {
 				c.Enabled = false
 			}
 			if c.Enabled || c.Kind == "advanced" {
-				err := s.Runtime.Set(s.ctx, c, st.Current, false)
-				if st.Last != nil && err != nil {
-					st.Last.Done[c.ID] = false
-				}
+				slots <- struct{}{}
+				starting.Go(func() {
+					defer func() { <-slots }()
+					if err := s.Runtime.Set(s.ctx, c, st.Current, false); st.Last != nil && err != nil {
+						results.Lock()
+						st.Last.Done[c.ID] = false
+						results.Unlock()
+					}
+				})
 			}
 		}
+		starting.Wait()
 		if st.Last != nil {
 			_ = s.save(&st)
 		}
@@ -205,6 +219,7 @@ func (s *Server) routes() {
 		w.Write([]byte("ok"))
 	})
 	for pattern, action := range map[string]string{
+		"GET /api/v1/updates": "updates", "POST /api/v1/updates": "checkUpdates",
 		"GET /api/v1/state": "state", "POST /api/v1/draft": "draft", "POST /api/v1/legacy": "legacy",
 		"POST /api/v1/drafts/{id}/preview": "preview", "POST /api/v1/drafts/{id}/discard": "discard",
 		"POST /api/v1/drafts/{id}/apply": "apply", "POST /api/v1/operations/{id}/retry": "retry",
@@ -237,21 +252,40 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 	if !admin && u.Role != "operator" && u.Role != "viewer" {
 		return nil, denied
 	}
+	if action == "updates" || action == "checkUpdates" {
+		if action == "checkUpdates" {
+			if !admin {
+				return nil, denied
+			}
+			s.Updates.Check(r.Context(), true)
+		}
+		return s.Updates.Status(), nil
+	}
 	if action != "state" && action != "logs" {
 		if !admin && (u.Role != "operator" || !slices.Contains([]string{"draft", "preview", "apply", "discard", "retry", "restart"}, action)) {
 			return nil, denied
 		}
-		if !s.edit.TryLock() {
+		if action == "start" || action == "stop" || action == "restart" {
+			if !s.edit.TryRLock() {
+				return nil, conflict("Configuration change in progress")
+			}
+			defer s.edit.RUnlock()
+			if _, busy := s.controls.LoadOrStore(id, true); busy {
+				return nil, conflict("Connector operation in progress")
+			}
+			defer s.controls.Delete(id)
+		} else if !s.edit.TryLock() {
 			if action == "apply" {
 				var st system
 				var input applyInput
-				if s.get("state", &st) == nil && st.Last != nil && st.Last.DraftID == id && st.Last.Review.Actor == u.ID && jsonBody(r, &input) == nil && input.ReviewID == st.Last.Review.ID {
+				if s.get("state", &st) == nil && st.Last != nil && len(st.History) > 0 && st.Last.DraftID == id && st.Last.Review.Actor == u.ID && jsonBody(r, &input) == nil && input.ReviewID == st.Last.Review.ID {
 					return st.History[0], nil
 				}
 			}
 			return nil, conflict("Operation in progress. Wait for it to finish.")
+		} else {
+			defer s.edit.Unlock()
 		}
-		defer s.edit.Unlock()
 	}
 	var st system
 	if err := s.get("state", &st); err != nil {
@@ -295,7 +329,7 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		}
 		return reply{"logs": s.Runtime.Logs(id)}, nil
 	}
-	if action == "apply" && st.Last != nil && st.Last.DraftID == id && st.Last.Review.Actor == u.ID {
+	if action == "apply" && st.Last != nil && len(st.History) > 0 && st.Last.DraftID == id && st.Last.Review.Actor == u.ID {
 		var input applyInput
 		if err := jsonBody(r, &input); err != nil {
 			return nil, err
@@ -325,6 +359,9 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 			return nil, conflict("Configuration changed. Reload the latest revision.")
 		}
 		if err := clean(&d, prev); err != nil {
+			return nil, invalid(err.Error())
+		}
+		if err := s.Runtime.enrollment(c, d); err != nil {
 			return nil, invalid(err.Error())
 		}
 		if !admin && !privateOnly(c, d) {
@@ -394,9 +431,16 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		if err := s.Runtime.Set(r.Context(), x, c, action == "restart"); err != nil {
 			return nil, conflict(err.Error())
 		}
-		st.Paused[id] = action == "stop"
+		// Independent connector operations may finish in either order.
+		s.pauseWrite.Lock()
+		defer s.pauseWrite.Unlock()
+		var current system
+		if err := s.get("state", &current); err != nil {
+			return nil, err
+		}
+		current.Paused[id] = action == "stop"
 		s.Runtime.event(id, "", fmt.Sprintf("%s requested by %s", action, u.Username))
-		return reply{}, s.save(&st)
+		return reply{}, s.save(&current)
 	case "policies", "import", "adopt":
 		if x.Kind != "cloudflare" {
 			return nil, missing
