@@ -1,20 +1,53 @@
-# HHF Tunnel Manager
+<div align="center">
+  <img src="web/public/favicon.svg" width="154" alt="HHF Technology">
+  <h1>HHF Tunnel Manager</h1>
+  <p><strong>Share a service through Cloudflare Tunnel, Tailscale, or both.<br>See who can reach it and review each route before it goes live.</strong></p>
+  <p>
+    <a href="#quick-start">Quick start</a> ·
+    <a href="#a-tour">Take the tour</a> ·
+    <a href="#cloudflare-hostnames">Cloudflare</a> ·
+    <a href="#advanced-tailscale-workers">Advanced Tailscale</a> ·
+    <a href="https://forum.hhf.technology">Community forum</a>
+  </p>
 
-Run Cloudflare Tunnels and Tailscale identities alongside your services. Publish one service on several networks, share a connector across services, and review changes before they take effect.
+[![Build and test](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml/badge.svg?branch=dev)](https://github.com/hhftechnology/cloudflare-tailscale-integration/actions/workflows/main.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/hhftechnology/cloudflare-tailscale-integration?style=flat-square)](https://hub.docker.com/r/hhftechnology/cloudflare-tailscale-integration)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[Community forum](https://forum.hhf.technology) · [Source on GitHub](https://github.com/hhftechnology/cloudflare-tailscale-integration) · [Report a problem](https://github.com/hhftechnology/cloudflare-tailscale-integration/issues)
+</div>
 
-![Tunnel Manager dashboard on Kiri with four example services, three stopped identities and the most recent deployment](docs/dashboard.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/01-dashboard.png">
+  <img src="docs/screenshots/light/01-dashboard.png" alt="Dashboard showing four services, five active private routes and two Tailscale identities">
+</picture>
 
-The screenshot shows a local test installation with private connectors deliberately stopped. **The `dev` image is a preview.** Keep existing installations on their current version until you have a backup and have tested the migration.
+<p align="center"><sub>Full-page captures from Kiri with example services and an isolated Tailscale control server. The Cloudflare connector is deliberately stopped. <a href="docs/screenshots/README.md">Browse all 12 screens in both themes</a>.</sub></p>
 
-## Start locally
+> [!IMPORTANT]
+> The dashboard is available in the **`dev` preview**. Use a separate data volume to try it. If you run the older shell-based container, read [Migration, backup and recovery](#migration-backup-and-recovery) before replacing it.
+
+## What can I share?
+
+Suppose Photos runs on `http://photos:2283`. You want family devices to reach it through Home and a second group to use Office. Add Photos once, then give it a route on each identity. Changing the Office listener leaves the Home port alone.
+
+| Who needs access? | What to add | Example |
+| --- | --- | --- |
+| Devices in a tailnet | Private TCP listener | `home:2283` |
+| People who sign in with Cloudflare Access | Managed hostname and an existing Allow policy | `photos.example.com` |
+| Both groups | Two routes to the same destination | `home:2283` and `photos.example.com` |
+| Anyone on the internet | Explicit public hostname with an existing Bypass policy and admin confirmation | `status.example.com` |
+
+An **identity** is a Tailscale node. A **tunnel** connects to Cloudflare. Both appear under **Connectors**. A **route** links a connector to a service. Check your tailnet grants and Access rules independently of dashboard roles.
+
+## Quick start
 
 Use Docker with Compose v2 or later, Linux containers, and OpenSSL. The example binds only to `127.0.0.1:8080`. The manager needs outbound network access and a path to your application. It runs as UID 65532 with a read-only filesystem, no Linux capabilities and no Docker socket.
 
-From a fresh checkout of `dev`, run these commands in a POSIX shell. Create the secrets **once**. The parent directory protects the files on the host while Compose mounts each file for the unprivileged process.
+For Linux or macOS, run these commands in a POSIX shell. Create the secrets **once**. The parent directory protects the files on the host while Compose mounts each file for the unprivileged process.
 
 ```sh
+git clone --branch dev https://github.com/hhftechnology/cloudflare-tailscale-integration.git
+cd cloudflare-tailscale-integration
 mkdir -m 700 .local &&
   openssl rand -hex 32 > .local/master_key &&
   openssl rand -hex 32 > .local/setup_token &&
@@ -27,9 +60,12 @@ docker compose -f docker-compose.example.yml up -d --no-build
 2. Enter the contents of `.local/setup_token` in the first-admin form. Choose a unique password. Store the master key separately from your volume backup.
 3. Open **Account** to enable two-step verification. Store the recovery codes offline.
 
-On Windows with Kiri, create the files in a private checkout using PowerShell 7 and run the same Compose project with the Kiri context.
+On Windows with Kiri, use PowerShell 7 in a private checkout. Skip secret generation when updating an installation.
 
 ```powershell
+git clone --branch dev https://github.com/hhftechnology/cloudflare-tailscale-integration.git
+Set-Location cloudflare-tailscale-integration
+if (Test-Path .local) { throw 'Secret directory already exists. Reuse your original files.' }
 New-Item -ItemType Directory -Path .local -ErrorAction Stop
 foreach ($file in 'master_key','setup_token') {
   $value = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
@@ -38,38 +74,169 @@ foreach ($file in 'master_key','setup_token') {
 docker --context kiri compose -f docker-compose.example.yml up -d --pull always --no-build
 ```
 
-### Add a private service
+<details>
+<summary>See the first-admin screen</summary>
 
-Make the destination reachable from the manager. For another Compose service, attach the manager to the application's Docker network and use its service name, for example `http://photos:2283`. Use a dedicated network with trusted containers. The published dashboard port is loopback-only, but peers sharing a Docker network can reach the container.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/02-setup.png">
+  <img src="docs/screenshots/light/02-setup.png" alt="First administrator setup with empty username, password and setup token fields">
+</picture>
 
-1. Open **Services → Add service**. Enter a name and a destination with an explicit port and no path.
-2. Select **Add a private Tailscale route**. Choose an identity name, a unique node hostname, a private TCP port and a test enrollment key.
-3. Select **Save draft → Review changes → Apply changes**. Check **Operations**, then connect from an allowed tailnet peer, for example `http://studio:2283`. Tailnet grants determine which peers can connect.
+</details>
 
-Private routes forward TCP. Pick a distinct listener port on each identity. The same port can be reused on another identity. For another service on this identity, create the service and use **Add route**. Connector health describes the local listener or tunnel connection. Verify the application response from a client as well.
+The setup token is only for creating the first administrator. The master key unlocks saved secrets. Enter provider credentials later on the connector form. Do not paste the master key into a browser.
 
-![Services and their private routes on Kiri](docs/services.png)
+### Connect your app
 
-### Publish a Cloudflare hostname
+Make sure the manager can reach the application's internal port. When both services share a Compose network, use the service name. For an app on another Compose network, add that network to the manager. For example, save this as `compose.apps.yml` next to the supplied Compose file and substitute your existing network name.
 
-For Cloudflare only, leave the private route unchecked. To use both providers, add a Cloudflare route to the same service. Use an HTTP or HTTPS destination for Cloudflare.
+```yaml
+services:
+  manager:
+    networks: [default, apps]
+networks:
+  apps:
+    external: true
+    name: photos_default
+```
 
-- Under **Connectors**, add a tunnel. Its run token starts `cloudflared`. External ownership leaves DNS, ingress and Access under your control.
-- For a new managed configuration, use an empty remotely managed tunnel. Supply its account, zone and tunnel IDs, run token and a scoped API token. Allow tunnel configuration, zone lookup, DNS edits, Access organization and reusable policy reads, and Access application edits only where needed. Use credentials for the same tunnel and account.
-- For an existing tunnel, start with external ownership. Supply its identifiers and API token, apply, then open the guided import with no draft pending. Review the snapshot and warnings. Unsupported rules or changed remote settings stop adoption. Apply the import separately before editing hostnames.
-- Under **Services → Add route**, select the tunnel and hostname. Select a reusable Access policy. A new public hostname requires an existing Bypass policy and explicit admin confirmation. Shared policies stay unchanged. Check both allowed and denied access from outside the origin network.
+```sh
+docker compose -f docker-compose.example.yml -f compose.apps.yml up -d --no-build
+```
 
-Remove managed hostnames in a separate reviewed change before removing the tunnel. Stopping a connector leaves remote configuration in place.
+Keep the same Compose project and file list for future commands. Only attach trusted networks. The host publishes the dashboard on loopback, but containers on a shared network can reach its internal port. Avoid `localhost` as a service destination.
 
-## Access and operations
+## A tour
 
-| Role | Dashboard access |
+### 1. Start with a private service
+
+Open **Services → Add service**. Enter `Photos` and `http://photos:2283`. Choose **Add a private Tailscale route**, name the identity `Home` and use node hostname `home`. Enter a [Tailscale node auth key](https://tailscale.com/docs/features/access-control/auth-keys) and private TCP port `2283`. Select **Save draft**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/03-add-service.png">
+  <img src="docs/screenshots/light/03-add-service.png" alt="Adding Photos at http://photos:2283 with a private listener on the Home identity">
+</picture>
+
+To explore without enrolling a device, clear **Enable connector on apply**. To use Cloudflare alone, leave the private route unchecked.
+
+### 2. Review and apply
+
+Choose **Review changes**. Check the destinations, ports and affected identities before you choose **Apply changes**. For example, the review below moves the Office listener for Grafana from 3000 to 9090. The application still listens on 3000 inside Docker.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/08-review.png">
+  <img src="docs/screenshots/light/08-review.png" alt="Review of a Grafana port change from 3000 to 9090 on Office">
+</picture>
+
+Only one draft can be open at a time. Its owner or an admin can use **View active** to compare it with the current configuration. **Discard** removes the draft. Once applied, use a new reviewed change to reverse it.
+
+### 3. Verify the route
+
+Check **Operations** for individual results. If one route fails, fix its cause and select **Retry outstanding**. Completed steps stay recorded. Check remote state before retrying an interrupted operation.
+
+<details>
+<summary>See the operation history and individual results</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/09-operations.png">
+  <img src="docs/screenshots/light/09-operations.png" alt="Two applied revisions with the individual operation results">
+</picture>
+
+</details>
+
+On an allowed device with MagicDNS, open `http://home:2283`. Try the same address from a peer that should be denied. An active listener alone cannot tell you whether the application responds or whether the right users can reach it.
+
+### 4. Add another route
+
+Under **Services**, choose **Add route** beside Photos, select Office and enter the listener port. A port must be unique on each identity. Home and Office can both use 2283. Search by service, destination, hostname or listener.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/04-services.png">
+  <img src="docs/screenshots/light/04-services.png" alt="Photos shared through Home and Office, with separate private routes for Grafana, Media and Paperless">
+</picture>
+
+<details>
+<summary>See the complete mobile layout</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/12-mobile.png">
+  <img src="docs/screenshots/light/12-mobile.png" alt="Services and routes on a phone after applying the Office port change" width="330">
+</picture>
+
+</details>
+
+### 5. Check a connector
+
+Open **Connectors** to inspect the desired state, view logs or restart an individual connector. Stopping a tunnel leaves its remote configuration in place. The dashboard reports applied configuration while you edit a draft.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/05-connectors.png">
+  <img src="docs/screenshots/light/05-connectors.png" alt="Home and Office connected to a test network and Public sites disabled">
+</picture>
+
+## Cloudflare hostnames
+
+Select **Connectors → Add connector → Cloudflare**. Choose the owner before you save. The run token starts `cloudflared`. The API token lets the manager read or change Cloudflare settings. Each tunnel has its own identifiers and hostname list.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/06-cloudflare.png">
+  <img src="docs/screenshots/light/06-cloudflare.png" alt="Cloudflare connector form with Cloudflare dashboard ownership and blank credentials">
+</picture>
+
+| Ownership | When to use it | What to supply |
+| --- | --- | --- |
+| Cloudflare dashboard | Keep managing hostnames in Cloudflare | Run token to start the connector. Supply all IDs at creation if you plan to import. |
+| Service manager | Configure a new empty, remotely managed tunnel | Matching run token, tunnel ID, account ID, zone ID and scoped API token |
+
+**To import an existing tunnel**, first save it with Cloudflare dashboard ownership, the three IDs and a scoped API token. Apply that draft. With no open draft, select **Preview import**. Review the saved snapshot, hostnames and warnings. Unsupported rules or remote changes block adoption. Apply the import separately before editing routes.
+
+**To protect a hostname**, choose **Services → Add route**, select the managed tunnel and enter the hostname. Keep **Require Cloudflare Access** and select an existing reusable Allow policy. Check the sign-in challenge in a private window, then test with an approved identity.
+
+**To publish without sign-in**, choose **Public without sign-in** and select an existing Bypass policy. An admin must confirm the hostname at review. This exposes the application to the public. The manager leaves shared policies unchanged. Remove managed hostnames in a reviewed change before removing the tunnel.
+
+<details>
+<summary>Scoped API token permissions</summary>
+
+Limit account resources to the tunnel's account and zone resources to the chosen zone. Use the narrowest matching permissions offered by [Cloudflare](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+
+| Scope | Permissions |
 | --- | --- |
-| Viewer | Inspect applied services, connectors, logs and operation results |
-| Operator | Also edit private routes on existing services and identities, review those changes and restart connectors |
-| Admin | Manage accounts, destinations, connectors, policies, imports and public exposure |
+| Account | Cloudflare Tunnel Edit, Access Apps Edit, Access Policies Read, Access Organizations Read |
+| Zone | Zone Read, DNS Edit |
 
-Only one draft is open at a time. Its owner or an admin can review it. Saving does not deploy. Use **View active** to compare, or **Discard** to abandon the draft. After a partial deployment, open **Operations → Retry outstanding**. Successful steps stay recorded. Check provider state before retrying an interrupted change.
+Some dashboards group Access permissions. Use Apps and Policies Edit only if the separate permissions are unavailable. Organizations, Identity Providers and Groups Read covers organization lookup. Never use a global API key.
+
+</details>
+
+## Accounts and dashboard access
+
+| Role | What it can do |
+| --- | --- |
+| Viewer | Inspect applied configuration, logs and operations |
+| Operator | Also change private routes on existing identities and services, review those changes and restart connectors |
+| Admin | Manage accounts, destinations, connectors, imports, hostname policies and public exposure |
+
+<details>
+<summary>See the Users page and role assignments</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/10-users.png">
+  <img src="docs/screenshots/light/10-users.png" alt="Accounts for an admin, an operator and a viewer">
+</picture>
+
+</details>
+
+Open **Account → Set up authenticator** to enrol a local account. Save the single-use recovery codes offline. Keep one local administrator available during identity-provider outages.
+
+<details>
+<summary>See account and two-step verification controls</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/11-account.png">
+  <img src="docs/screenshots/light/11-account.png" alt="Account controls for authenticator enrolment and signing out">
+</picture>
+
+</details>
 
 Keep host settings in Compose and routes in the dashboard. Add optional environment variables to the manager service and explicitly mount any secret files.
 
@@ -77,9 +244,19 @@ Keep host settings in Compose and routes in the dashboard. Add optional environm
 - **Reverse proxy** — terminate HTTPS, preserve the original Host, overwrite `X-Forwarded-Proto` with `https` and set `CTI_TRUSTED_PROXIES` to the proxy's exact CIDRs. Restrict direct access to the backend.
 - **OIDC** — set `CTI_OIDC_ISSUER`, `CTI_OIDC_CLIENT_ID`, `CTI_OIDC_CLIENT_SECRET_FILE` and `CTI_OIDC_REDIRECT_URL` ending in `/api/v1/oidc/callback`. Approve pending accounts in **Users** or set `CTI_OIDC_GROUPS` to a JSON mapping such as `{"network-ops":"operator"}`. Keep a local admin for recovery.
 
-### Advanced Tailscale workers
+## Advanced Tailscale workers
 
 Embedded identities handle ordinary private routes. For Tailscale SSH, route advertisement, exit nodes or DNS and route acceptance, use [the advanced overlay](compose.advanced.yml). Its agent has Docker authority. Use a dedicated trusted host with a working `/dev/net/tun`, a dedicated bridge shared with the destination, and an explicitly pinned worker image. SSH grants access inside the worker. Restrict it in the tailnet policy.
+
+<details>
+<summary>See advanced worker settings</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/07-advanced.png">
+  <img src="docs/screenshots/light/07-advanced.png" alt="Advanced Tailscale worker settings for Lab gateway with SSH and subnet controls">
+</picture>
+
+</details>
 
 ```sh
 image=hhftechnology/cloudflare-tailscale-integration
@@ -103,6 +280,30 @@ Attach the intended application to `cti-apps` before forwarding traffic. Keep th
 
 If startup fails, check `docker compose -f docker-compose.example.yml logs manager`, secret file permissions and the original master key. For a failed route, check the connector log, Docker network, target port, enrollment or token scope and policy decision. Share only redacted diagnostics on the [forum](https://forum.hhf.technology).
 
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Cannot create the first admin | Use the loopback URL and the original setup token. Verify UID 65532 can read both mounted files. |
+| A private listener is active but the app fails | Check the Docker service name, shared network, internal port and tailnet grants. |
+| An existing tunnel cannot be adopted | Check all three IDs, token permissions and unsupported rules. Close any other draft first. |
+| A public route cannot be saved | Check for an existing reusable Bypass policy in the tunnel’s account. |
+| An apply was interrupted | Inspect **Operations** and the provider before retrying. Preserve the old data volume and key. |
+
+## Images and releases
+
+Docker Hub and GHCR publish Linux amd64 and arm64 builds. Use `hhftechnology/cloudflare-tailscale-integration` or prefix it with `ghcr.io/`.
+
+| Tag | Purpose |
+| --- | --- |
+| `dev` | Manager, embedded web UI, ordinary Tailscale identities and cloudflared |
+| `dev-agent` | Optional restricted Docker management agent |
+| `dev-worker` | Optional advanced Tailscale node |
+
+Pin `dev-<full-commit-sha>` for repeatable deployments. The optional images use the same prefix with `-agent` and `-worker` suffixes. Confirm the image digest before deploying.
+
+After checks pass, a merge from `dev` to `main` creates a [GitHub source release](https://github.com/hhftechnology/cloudflare-tailscale-integration/releases) with release notes and a cumulative [changelog](CHANGELOG.md). The first release is `v0.1.0`. Later merges increment the patch number. Stable Docker promotion remains a separate step.
+
 ## Develop and test
 
 The Go server embeds the React 19 and Vite 8 build. The UI uses [Nathan Sanders' Yet Another Design System](web/yads/README.md). Use Go 1.27.5, Node 24, pnpm 12.15.0 and sandboxed Chrome.
@@ -117,6 +318,8 @@ pnpm run check-api
 pnpm test
 pnpm run build
 pnpm exec playwright --version
+cd ..
+node --test scripts/release.test.mjs
 ```
 
 Build the packaged app from the repository root on Kiri. To test edits, use the local tag with Compose and a disposable project and secrets.
@@ -130,4 +333,10 @@ docker --context kiri compose -p cti-sandbox -f docker-compose.example.yml up -d
 
 On a Linux shell with Docker and the web dependencies installed, run `bash scripts/check-image.sh cti-manager:check` for the disposable browser suite. For the optional worker suite, build the `agent` and `worker` targets as `cti-agent:check` and `cti-worker:check`. Run `DOCKER_SOCKET_GID=0 DOCKER_CONTEXT=kiri bash scripts/test-workers.sh` with the actual socket group. The fixture uses an isolated control server and cleans up its test containers and volumes.
 
-The [workflow](.github/workflows/main.yml) tests pull requests and builds Linux amd64 and arm64 candidates. Only `dev` publishes the `dev`, `dev-agent` and `dev-worker` tags on Docker Hub and GHCR. Stable promotion requires separate approval and matching local and live provider evidence.
+## Get help and contribute
+
+Ask a question on the [HHF Technology forum](https://forum.hhf.technology) or [report a bug](https://github.com/hhftechnology/cloudflare-tailscale-integration/issues). Include the image tag, architecture, connector type and redacted operation result. Keep tokens, private keys and recovery codes out of screenshots and logs.
+
+The interface uses [Nathan Sanders’ Yet Another Design System](https://github.com/nathan-sanders/yet-another-design-system). The guide follows the visual tour in [Middleware Manager](https://github.com/hhftechnology/middleware-manager/tree/dev-refactor).
+
+[MIT licence](LICENSE) · HHF Technology
