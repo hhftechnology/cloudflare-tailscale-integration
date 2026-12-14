@@ -143,12 +143,12 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 	defer func() {
 		if err != nil {
 			r.transition(x.ID, "failed")
-			r.record(x.ID, "connector_change_failed", "error", "Connector could not apply the requested change", "")
+			r.recordConnectorFailure(x.ID, err)
 		}
 	}()
 	if x.Kind == "advanced" {
 		if r.worker == nil {
-			return errors.New("restricted agent is not configured")
+			return withConnectorFailure(agentUnavailable, errors.New("restricted agent is not configured"))
 		}
 		if err = r.worker.Set(ctx, x, c, restart); err != nil {
 			return err
@@ -194,7 +194,7 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 	for _, rt := range c.bindings(x.ID) {
 		addr, e := destination(c.service(rt.ServiceID).Target)
 		if e != nil {
-			return e
+			return withConnectorFailure(settingsInvalid, e)
 		}
 		wanted[rt.Port] = binding{target: addr, routeID: rt.ID}
 	}
@@ -210,7 +210,7 @@ func (r *Runtime) Set(ctx context.Context, x Connector, c Config, restart bool) 
 		}
 		ln, e := old.node.Listen("tcp", ":"+strconv.Itoa(p))
 		if e != nil {
-			return fmt.Errorf("cannot listen on port %d", p)
+			return withConnectorFailure(listenerUnavailable, fmt.Errorf("cannot listen on port %d", p))
 		}
 		link, cancel := context.WithCancel(context.Background())
 		desired.stop = func() { cancel(); ln.Close() }
@@ -228,7 +228,7 @@ func (r *Runtime) startNode(ctx context.Context, x Connector) (*tsnet.Server, er
 	}
 	if x.AuthKey == "" {
 		if _, err := os.Stat(filepath.Join(dir, "tailscaled.state")); err != nil {
-			return nil, errors.New("supply an enrollment key for a new identity")
+			return nil, withConnectorFailure(enrollmentRequired, errors.New("supply an enrollment key for a new identity"))
 		}
 	}
 	silence := func(string, ...any) {}
@@ -238,18 +238,18 @@ func (r *Runtime) startNode(ctx context.Context, x Connector) (*tsnet.Server, er
 	status, err := n.Up(deadline)
 	if err != nil || status.CurrentTailnet == nil {
 		n.Close()
-		return nil, errors.New("Tailscale enrollment failed or timed out")
+		return nil, withConnectorFailure(enrollmentFailed, errors.New("Tailscale enrollment failed or timed out"))
 	}
 	path := filepath.Join(dir, "tailnet")
 	key := status.CurrentTailnet.MagicDNSSuffix
 	if saved, e := os.ReadFile(path); e == nil {
 		if string(saved) != key {
 			n.Close()
-			return nil, errors.New("unexpected tailnet; review enrollment")
+			return nil, withConnectorFailure(enrollmentFailed, errors.New("unexpected tailnet; review enrollment"))
 		}
 	} else if !os.IsNotExist(e) || os.WriteFile(path, []byte(key), 0600) != nil {
 		n.Close()
-		return nil, errors.New("cannot verify tailnet identity")
+		return nil, withConnectorFailure(enrollmentFailed, errors.New("cannot verify tailnet identity"))
 	}
 	return n, nil
 }
@@ -343,26 +343,26 @@ func bridge(ctx context.Context, a, b net.Conn) {
 func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	path, err := os.CreateTemp(os.Getenv("CTI_RUN_DIR"), "tunnel-*")
 	if err != nil {
-		return errors.New("private runtime directory unavailable")
+		return withConnectorFailure(tunnelNotReady, errors.New("private runtime directory unavailable"))
 	}
 	name := path.Name()
 	_, err = path.WriteString(x.Token)
 	e := path.Close()
 	if err != nil || e != nil {
 		os.Remove(name)
-		return errors.New("cannot store runtime token")
+		return withConnectorFailure(tunnelNotReady, errors.New("cannot store runtime token"))
 	}
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		os.Remove(name)
-		return errors.New("cannot reserve readiness port")
+		return withConnectorFailure(listenerUnavailable, errors.New("cannot reserve readiness port"))
 	}
 	addr := probe.Addr().String()
 	probe.Close()
 	binary, err := exec.LookPath("cloudflared")
 	if err != nil {
 		os.Remove(name)
-		return errors.New("cloudflared is missing")
+		return withConnectorFailure(tunnelNotReady, errors.New("cloudflared is missing"))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -444,5 +444,5 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 	cancel()
 	<-done
 	r.setInstance(x.ID, nil)
-	return errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access.")
+	return withConnectorFailure(tunnelNotReady, errors.New("Cloudflare tunnel did not become ready. Verify its run token and network access."))
 }

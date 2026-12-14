@@ -289,4 +289,8 @@ func TestUnixSocket(t *testing.T) {
 	if err = c.Set(t.Context(), q); !errors.Is(err, errOwnership) {
 		t.Fatal("missing ownership response")
 	}
+	q.Operation = "unknown"
+	if err = c.Set(t.Context(), q); !errors.Is(err, ErrInvalidSettings) {
+		t.Fatalf("bad request was not classified as invalid settings: %v", err)
+	}
 }

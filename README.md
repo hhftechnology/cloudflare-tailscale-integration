@@ -292,6 +292,7 @@ If startup fails, check `docker compose -f docker-compose.example.yml logs manag
 | A private listener is active but the app fails | Check the Docker service name, shared network, internal port and tailnet grants. |
 | An existing tunnel cannot be adopted | Check all three IDs, token permissions and unsupported rules. Close any other draft first. |
 | A public route cannot be saved | Check for an existing reusable Bypass policy in the tunnel’s account. |
+| A connector change failed | Open **Logs → Last error** for the category and what to check. The history is kept in memory, not across manager restarts. |
 | An advanced worker cannot start | Open the connector’s **Logs** to check its worker health. For host-side diagnosis, run `docker ps -a --filter label=cti.worker=CONNECTOR_ID --format '{{.Names}}'`, verify the container belongs to your deployment, then run `docker logs --tail 50 cti-<nonce>` locally. Don’t share raw logs; they may contain sensitive data. |
 | An apply was interrupted | Inspect **Operations** and the provider before retrying. Preserve the old data volume and key. |
 
