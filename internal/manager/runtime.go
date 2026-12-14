@@ -334,12 +334,14 @@ func (r *Runtime) tunnel(parent context.Context, x Connector) error {
 							resp.Body.Close()
 							if resp.StatusCode == 200 {
 								state = "active"
-								signal.Do(func() { close(ready) })
 								backoff = time.Second
 							}
 						}
 						if r.Status(x.ID) != state {
 							r.event(x.ID, state, "Tunnel "+state)
+						}
+						if state == "active" {
+							signal.Do(func() { close(ready) })
 						}
 					}
 				}

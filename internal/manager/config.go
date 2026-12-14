@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -216,6 +218,19 @@ func validate(c Config) error {
 			}
 			if x.Enabled && x.Token == "" {
 				return errors.New("enabled tunnel needs a run token")
+			}
+			if x.Token != "" && (x.TunnelID != "" || x.AccountID != "") {
+				var token struct {
+					Account string `json:"a"`
+					Tunnel  string `json:"t"`
+					Secret  []byte `json:"s"`
+				}
+				data, err := base64.StdEncoding.DecodeString(x.Token)
+				if err != nil || json.Unmarshal(data, &token) != nil || len(token.Secret) == 0 ||
+					x.TunnelID != "" && !strings.EqualFold(token.Tunnel, x.TunnelID) ||
+					x.AccountID != "" && !strings.EqualFold(token.Account, x.AccountID) {
+					return errors.New("run token does not match this tunnel and account")
+				}
 			}
 			if x.TunnelID != "" && (!identifier.MatchString(x.TunnelID) || !unique("tunnel:"+strings.ToLower(x.TunnelID))) {
 				return errors.New("invalid or duplicate tunnel ID")

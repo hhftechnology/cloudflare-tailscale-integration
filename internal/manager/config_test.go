@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"encoding/base64"
 	"reflect"
 	"testing"
 )
@@ -52,16 +53,21 @@ func TestPrivateOnly(t *testing.T) {
 }
 
 func TestCompleteExternalTunnel(t *testing.T) {
+	token := base64.StdEncoding.EncodeToString([]byte(`{"a":"account","t":"tunnel","s":"dGVzdA=="}`))
 	previous := empty()
-	previous.Connectors = []Connector{{ID: "external", Name: "Legacy", Kind: "cloudflare", Mode: "external", Token: "run"}}
+	previous.Connectors = []Connector{{ID: "external", Name: "Legacy", Kind: "cloudflare", Mode: "external", Token: token}}
 	next := empty()
 	next.Connectors = []Connector{{ID: "external", Name: "Legacy", Kind: "cloudflare", Mode: "external", AccountID: "account", ZoneID: "zone", TunnelID: "tunnel"}}
-	if err := clean(&next, previous); err != nil || next.Connectors[0].Token != "run" {
+	if err := clean(&next, previous); err != nil || next.Connectors[0].Token != token {
 		t.Fatalf("could not add IDs to a token-only tunnel: %v", err)
 	}
 	other := next.Connectors[0]
 	other.ZoneID = "other"
 	if sameProvider(next.Connectors[0], other) {
 		t.Fatal("changed a bound zone")
+	}
+	next.Connectors[0].TunnelID = "unrelated"
+	if validate(next) == nil {
+		t.Fatal("accepted a token from another tunnel")
 	}
 }

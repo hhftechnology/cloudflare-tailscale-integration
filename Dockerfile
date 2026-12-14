@@ -9,7 +9,10 @@ FROM ui-deps AS ui
 COPY web/ ./
 RUN corepack pnpm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go-deps
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS toolchain
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+
+FROM toolchain AS go-deps
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
@@ -17,7 +20,6 @@ RUN go mod download && go mod verify
 FROM go-deps AS source
 COPY internal/ internal/
 COPY cmd/ cmd/
-ENV CGO_ENABLED=0
 
 FROM source AS build-manager
 ARG TARGETARCH
@@ -32,8 +34,33 @@ FROM source AS build-worker
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
 
-FROM tailscale/tailscale:v1.106.5@sha256:9119cc18a8d35d208f30dab95072c4311516c05f2419bc58b6f380008d10b387 AS worker
-RUN adduser -D -u 1000 -h /home/cti -s /bin/sh cti
+# Build both connector releases using the same patched Go and x/net as
+# the manager. Keep upstream module replacements and verify source checksums.
+FROM toolchain AS cloudflared
+WORKDIR /build
+RUN module=github.com/cloudflare/cloudflared@v0.0.0-20261203143229-735442ba3f83 && \
+    go mod download -json "$module" > /tmp/module.json && \
+    grep -F '"Sum": "h1:1ojo/d+djMF6rMaJvJFR6rpZbnGS8MRihi2AAlvjwUU="' /tmp/module.json && \
+    cp -R "/go/pkg/mod/$module/." . && \
+    go mod edit -require=golang.org/x/net@v0.64.0 && go mod download golang.org/x/net
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=mod -trimpath \
+    -ldflags="-s -w -X main.Version=2026.12.0-cti -X main.BuildTime=2026-12-03" \
+    -o /usr/local/bin/cloudflared ./cmd/cloudflared
+
+FROM go-deps AS tailscale
+WORKDIR /build
+RUN cp -R /go/pkg/mod/tailscale.com@v1.106.5/. . && \
+    go mod edit -require=golang.org/x/net@v0.64.0 && go mod download golang.org/x/net
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=mod -trimpath \
+    -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.5-cti -X tailscale.com/version.shortStamp=1.106.5" \
+    -o /out/ ./cmd/tailscale ./cmd/tailscaled
+
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS worker
+RUN apk add --no-cache ca-certificates iptables ip6tables iproute2 iptables-legacy iputils && \
+    adduser -D -u 1000 -h /home/cti -s /bin/sh cti
+COPY --from=tailscale /out/ /usr/local/bin/
 COPY --from=build-worker /out/worker /worker
 ENV HOME=/tmp
 USER 0:0
@@ -41,8 +68,6 @@ ENTRYPOINT ["/worker"]
 
 FROM --platform=$BUILDPLATFORM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS layout
 RUN mkdir -p /data /run/cti /run/control && chown -R 65532:65532 /data /run/cti /run/control
-
-FROM cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 AS cloudflared
 
 FROM scratch AS agent
 COPY --from=layout --chown=65532:65532 /data /data
