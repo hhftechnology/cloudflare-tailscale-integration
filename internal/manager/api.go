@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -148,8 +147,8 @@ func (s *Server) Restore() error {
 	s.edit.Lock()
 	s.background.Add(1)
 	go func() {
-		defer s.edit.Unlock()
 		defer s.background.Done()
+		defer s.edit.Unlock()
 		if j := st.Last; j != nil && len(st.History) > 0 && st.History[0].Status != "success" {
 			for _, old := range j.Previous.Connectors {
 				if old.Kind != "advanced" || st.Current.connector(old.ID).ID != "" || j.Done[old.ID] {
@@ -246,6 +245,15 @@ func (s *Server) routes() {
 		})
 	}
 }
+func operatorAction(action string) bool {
+	switch action {
+	case "draft", "preview", "apply", "discard", "retry", "restart":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, error) {
 	id := r.PathValue("id")
 	admin := u.Role == "admin"
@@ -257,12 +265,12 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 			if !admin {
 				return nil, denied
 			}
-			s.Updates.Check(r.Context(), true)
+			s.Updates.Start(s.ctx)
 		}
 		return s.Updates.Status(), nil
 	}
 	if action != "state" && action != "logs" {
-		if !admin && (u.Role != "operator" || !slices.Contains([]string{"draft", "preview", "apply", "discard", "retry", "restart"}, action)) {
+		if !admin && (u.Role != "operator" || !operatorAction(action)) {
 			return nil, denied
 		}
 		if action == "start" || action == "stop" || action == "restart" {
@@ -314,7 +322,7 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 				}
 			}
 		}
-		out := reply{"services": view.Services, "connectors": view.Connectors, "routes": view.Routes, "version": c.Version, "operations": st.History}
+		out := reply{"services": view.Services, "connectors": view.Connectors, "routes": view.Routes, "version": c.Version, "operations": st.History, "updates": s.Updates.Status()}
 		if migrate {
 			out["migrationRequired"] = true
 		}
@@ -437,6 +445,9 @@ func (s *Server) dispatch(r *http.Request, u *auth.User, action string) (any, er
 		var current system
 		if err := s.get("state", &current); err != nil {
 			return nil, err
+		}
+		if current.Paused == nil {
+			current.Paused = make(map[string]bool)
 		}
 		current.Paused[id] = action == "stop"
 		s.Runtime.event(id, "", fmt.Sprintf("%s requested by %s", action, u.Username))

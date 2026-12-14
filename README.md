@@ -208,6 +208,8 @@ Some dashboards group Access permissions. Use Apps and Policies Edit only if the
 
 </details>
 
+When changing the policy on a manager-owned Access application, the manager carries forward the settings covered by its Access update schema and verifies them after the write. Use Cloudflare-dashboard ownership for applications requiring custom provider settings outside that schema. The manager keeps revalidating policies before routing changes.
+
 ## Accounts and dashboard access
 
 | Role | What it can do |
@@ -245,6 +247,8 @@ Keep host settings in Compose and routes in the dashboard. Add optional environm
 - **OIDC** — set `CTI_OIDC_ISSUER`, `CTI_OIDC_CLIENT_ID`, `CTI_OIDC_CLIENT_SECRET_FILE` and `CTI_OIDC_REDIRECT_URL` ending in `/api/v1/oidc/callback`. Approve pending accounts in **Users** or set `CTI_OIDC_GROUPS` to a JSON mapping such as `{"network-ops":"operator"}`. Keep a local admin for recovery.
 
 ## Advanced Tailscale workers
+
+Use Docker Engine 25.0 or newer. The agent negotiates an API in the supported 1.44–1.47 range and refuses to start if there is no overlap.
 
 Embedded identities handle ordinary private routes. For Tailscale SSH, route advertisement, exit nodes or DNS and route acceptance, use [the advanced overlay](compose.advanced.yml). Its agent has Docker authority. Use a dedicated trusted host with a working `/dev/net/tun`, a dedicated bridge shared with the destination, and an explicitly pinned worker image. SSH grants access inside the worker. Restrict it in the tailnet policy.
 

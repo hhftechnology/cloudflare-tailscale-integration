@@ -302,18 +302,22 @@ func serveTCP(ctx context.Context, ln net.Listener, target string, dial func(con
 }
 
 // Check the actual resolved address at connect time as well as the reviewed URL.
-func guardDial(_ context.Context, network, address string, _ syscall.RawConn) error {
+func guardDial(_ context.Context, _ string, address string, _ syscall.RawConn) error {
 	ap, e := netip.ParseAddrPort(address)
 	if e != nil || blockedIP(ap.Addr()) {
 		return errors.New("forbidden destination")
 	}
+	// Check the live interface set on every dial. A stale address cache could
+	// permit a destination newly assigned to the manager namespace.
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return err
 	}
 	for _, a := range addrs {
-		if ip, ok := a.(*net.IPNet); ok && ip.IP.Equal(net.IP(ap.Addr().AsSlice())) {
-			return errors.New("cannot route to the manager")
+		if ip, ok := a.(*net.IPNet); ok {
+			if local, valid := netip.AddrFromSlice(ip.IP); valid && local.Unmap() == ap.Addr().WithZone("").Unmap() {
+				return errors.New("cannot route to the manager")
+			}
 		}
 	}
 	return nil

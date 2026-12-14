@@ -77,18 +77,58 @@ it("uses the chosen project, registry, Kiri and matching immutable worker image"
 it("only an admin can request a refresh or copy deployment commands", async () => {
   const refresh = vi.fn();
   const view = render(
-    <Updates admin={false} status={fixture} busy={false} refresh={refresh} />,
+    <Updates
+      admin={false}
+      status={fixture}
+      busy={false}
+      refresh={refresh}
+      requestFailed={false}
+    />,
   );
   expect(screen.queryByText("Check for updates")).toBeNull();
   expect(screen.queryByText("Copy commands")).toBeNull();
   view.rerender(
-    <Updates admin status={fixture} busy={false} refresh={refresh} />,
+    <Updates
+      admin
+      status={fixture}
+      busy={false}
+      refresh={refresh}
+      requestFailed={false}
+    />,
   );
   await userEvent.click(screen.getByText("Check for updates"));
-  expect(refresh).toHaveBeenCalledWith(true);
+  expect(refresh).toHaveBeenCalledWith();
   expect(screen.getByText("Copy commands")).toBeDefined();
   view.rerender(
     <UpdateBanner status={{ ...fixture, verified: false }} open={refresh} />,
   );
-  expect(screen.getByText("Unable to verify")).toBeDefined();
+  expect(screen.queryByText("Unable to verify")).toBeNull();
+});
+
+it("keeps verified release details while reporting a rate limit in Settings", () => {
+  const refresh = vi.fn();
+  render(
+    <Updates
+      admin
+      status={{
+        ...fixture,
+        failure: "rate_limited",
+        retryAt: new Date(Date.now() + 60_000).toISOString(),
+      }}
+      busy={false}
+      refresh={refresh}
+      requestFailed={false}
+    />,
+  );
+  expect(screen.getByRole("status").textContent).toContain(
+    "Showing the last verified results",
+  );
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Check for updates",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(screen.getByText("Up to date")).toBeDefined();
 });

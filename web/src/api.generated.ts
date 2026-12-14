@@ -1236,6 +1236,11 @@ export interface components {
             /** Format: date-time */
             lastSuccess?: string;
             verified: boolean;
+            checking?: boolean;
+            /** @enum {string} */
+            failure?: "rate_limited" | "invalid_metadata" | "unavailable";
+            /** Format: date-time */
+            retryAt?: string;
             disabled: boolean;
             advanced: boolean;
             tag: string;
@@ -1310,6 +1315,7 @@ export interface components {
             routes: components["schemas"]["Route"][];
         };
         State: {
+            updates?: components["schemas"]["UpdateStatus"];
             migrationRequired?: boolean;
             version: number;
             services: components["schemas"]["Service"][];

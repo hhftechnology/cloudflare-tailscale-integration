@@ -1005,6 +1005,12 @@
           "upstream": { "$ref": "#/components/schemas/Versions" },
           "lastSuccess": { "type": "string", "format": "date-time" },
           "verified": { "type": "boolean" },
+          "checking": { "type": "boolean" },
+          "failure": {
+            "type": "string",
+            "enum": ["rate_limited", "invalid_metadata", "unavailable"]
+          },
+          "retryAt": { "type": "string", "format": "date-time" },
           "disabled": { "type": "boolean" },
           "advanced": { "type": "boolean" },
           "tag": { "type": "string" },
@@ -1121,6 +1127,7 @@
       "State": {
         "type": "object",
         "properties": {
+          "updates": { "$ref": "#/components/schemas/UpdateStatus" },
           "migrationRequired": { "type": "boolean" },
           "version": { "type": "integer" },
           "services": {

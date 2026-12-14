@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/auth"
 )
 
 func TestDashboardFlow(t *testing.T) {
@@ -77,4 +79,27 @@ func TestDashboardFlow(t *testing.T) {
 		t.Fatal("not idempotent")
 	}
 	call("POST", "draft", c, 409)
+}
+
+func TestStopConnectorWithLegacyNilPausedMap(t *testing.T) {
+	t.Setenv("CTI_SETUP_TOKEN", strings.Repeat("z", 36))
+	s, err := Open(t.TempDir(), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := empty()
+	c.Connectors = []Connector{{ID: "test", Name: "Test", Kind: "tailscale", Hostname: "test"}}
+	if err := s.save(&system{Current: c}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/v1/connectors/test/stop", nil)
+	req.SetPathValue("id", "test")
+	if _, err := s.dispatch(req, &auth.User{Role: "admin"}, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	var st system
+	if err := s.get("state", &st); err != nil || !st.Paused["test"] {
+		t.Fatalf("pause was not saved: %v", err)
+	}
 }

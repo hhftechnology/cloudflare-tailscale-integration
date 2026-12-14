@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 var (
@@ -22,11 +24,52 @@ var (
 )
 
 // Only fixed Docker endpoints and internally generated resource names reach call.
-type engine struct{ client *http.Client }
+const (
+	minDockerAPI = 44 // Docker Engine 25.0
+	maxDockerAPI = 47 // Highest API covered by the worker contract.
+)
+
+type engine struct {
+	client *http.Client
+	api    string
+}
+
+func negotiateEngine(ctx context.Context, client *http.Client) (engine, error) {
+	var v struct{ APIVersion, MinAPIVersion string }
+	e := engine{client: client}
+	if err := e.call(ctx, http.MethodGet, "/version", nil, &v); err != nil {
+		return engine{}, fmt.Errorf("check Docker Engine API on the local socket: %w", err)
+	}
+	parse := func(v string) (int, bool) {
+		minor, ok := strings.CutPrefix(v, "1.")
+		if !ok || len(minor) < 1 || len(minor) > 3 {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(minor, 10, 10)
+		return int(n), err == nil && strconv.FormatUint(n, 10) == minor
+	}
+	upper, valid := parse(v.APIVersion)
+	lower := 0
+	if v.MinAPIVersion != "" {
+		var ok bool
+		lower, ok = parse(v.MinAPIVersion)
+		valid = valid && ok
+	}
+	selected := min(upper, maxDockerAPI)
+	if !valid || selected < minDockerAPI || selected < lower {
+		return engine{}, errors.New("incompatible Docker Engine API: advanced workers require a daemon that supports API 1.44–1.47 (Docker Engine 25.0 or newer)")
+	}
+	e.api = "/v1." + strconv.Itoa(selected)
+	return e, nil
+}
 
 func (e engine) call(ctx context.Context, method, path string, input, output any) error {
 	var body io.Reader
 	mime := "application/json"
+	// The version endpoint is deliberately unversioned.
+	if e.api == "" && (method != http.MethodGet || path != "/version") {
+		return errors.New("Docker API has not been negotiated")
+	}
 	if archive, ok := input.(*bytes.Buffer); ok {
 		body = archive
 		mime = "application/x-tar"
@@ -37,7 +80,7 @@ func (e engine) call(ctx context.Context, method, path string, input, output any
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.47"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+e.api+path, body)
 	if err != nil {
 		return err
 	}
@@ -51,6 +94,9 @@ func (e engine) call(ctx context.Context, method, path string, input, output any
 		return errMissing
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusBadRequest && e.api != "" {
+			return fmt.Errorf("Docker rejected the request using API %s (HTTP 400); check daemon compatibility and worker settings", strings.TrimPrefix(e.api, "/v"))
+		}
 		return fmt.Errorf("Docker returned HTTP %d", resp.StatusCode)
 	}
 	if output != nil {

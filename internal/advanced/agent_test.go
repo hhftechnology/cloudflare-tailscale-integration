@@ -125,7 +125,7 @@ func (s *simulation) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func fixture(t *testing.T) (*agent, *simulation) {
 	s := &simulation{t: t, containers: map[string]*container{}, volumes: map[string]map[string]any{}}
-	a := &agent{engine: engine{&http.Client{Transport: s}}, dir: t.TempDir(), installation: "local", network: "isolated", image: "sha256:" + strings.Repeat("a", 64)}
+	a := &agent{engine: engine{client: &http.Client{Transport: s}, api: "/v1.47"}, dir: t.TempDir(), installation: "local", network: "isolated", image: "sha256:" + strings.Repeat("a", 64)}
 	return a, s
 }
 

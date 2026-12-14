@@ -188,7 +188,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
   const generation = useRef(0);
   const admin = user.role === "admin",
     edit = admin || user.role === "operator";
-  const updates = useUpdates(api);
+  const updates = useUpdates(api, state?.updates);
   const draft = edit ? state?.draft : undefined;
   const editing = !!draft && !activeView;
   useEffect(() => {

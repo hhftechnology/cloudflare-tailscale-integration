@@ -92,6 +92,12 @@ type apiError struct {
 }
 
 func providerError(status int, codes []apiError) error {
+	if status >= 200 && status < 300 {
+		if len(codes) > 0 && codes[0].Code > 0 {
+			return fmt.Errorf("Cloudflare rejected the request (code %d); check request settings", codes[0].Code)
+		}
+		return errors.New("Cloudflare rejected the request; check request settings")
+	}
 	hint := map[int]string{400: "check request settings", 401: "check token validity", 403: "check token permissions and account scope", 404: "check resource IDs", 429: "rate limited, retry later"}[status]
 	if hint == "" {
 		hint = "check Cloudflare status and configuration"
