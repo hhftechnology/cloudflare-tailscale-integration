@@ -7,9 +7,8 @@ import (
 	"embed"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/manager"
+	"github.com/hhftechnology/cloudflare-tailscale-integration/internal/updates"
 )
 
 //go:embed all:public
@@ -34,8 +34,10 @@ func secret(name string) (string, error) {
 	return os.Getenv(name), nil
 }
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("Manager startup failed", "reason", startupFailure(err))
+		os.Exit(1)
 	}
 }
 func run() error {
@@ -82,6 +84,7 @@ func run() error {
 		}
 		return s.Auth.Recover(os.Args[2], string(line))
 	}
+	slog.Info("Manager data opened", "event", "manager_data_ready", "version", updates.Version, "revision", updates.Revision, "custom_data_directory", dir != "/data")
 	if err := s.Restore(); err != nil {
 		return err
 	}
@@ -126,20 +129,38 @@ func run() error {
 				handler.ServeHTTP(w, r)
 			})
 			if err := s.Runtime.ServeManagement(ctx, remote, mgmt); err != nil && ctx.Err() == nil {
-				log.Print("Management identity unavailable. Use host loopback for recovery.")
+				slog.Warn("Management identity unavailable. Use host loopback for recovery.", "event", "management_unavailable")
 			}
 		}()
 	}
 	srv := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 65 * time.Second}
 	go func() {
 		<-ctx.Done()
+		slog.Info("Manager shutting down", "event", "manager_shutdown")
 		shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		srv.Shutdown(shutdown)
 	}()
-	fmt.Println("Service manager listening on :8080")
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+	slog.Info("Service manager starting", "event", "manager_starting", "port", 8080)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	slog.Info("Service manager stopped", "event", "manager_stopped")
 	return nil
+}
+
+func startupFailure(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "migration required:"):
+		return "Legacy settings require a separate manager and import. See MIGRATION.md."
+	case msg == "CTI_MASTER_KEY_FILE must contain a 32-byte hex key":
+		return msg
+	case msg == "unhealthy":
+		return msg
+	case msg == "usage: manager [health | recover USERNAME < password-file]":
+		return msg
+	default:
+		return "Check configuration, permissions, and port availability."
+	}
 }

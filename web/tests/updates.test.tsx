@@ -44,7 +44,7 @@ it("distinguishes released, pending, stale and unverified versions", () => {
     "Unable to verify",
   );
   expect(availability({ ...fixture, lastSuccess: "2025-01-01" })).toBe(
-    "Unable to verify",
+    "Up to date",
   );
 });
 it("uses the chosen project, registry, Kiri and matching immutable worker image", () => {
@@ -132,3 +132,48 @@ it("keeps verified release details while reporting a rate limit in Settings", ()
   ).toBe(true);
   expect(screen.getByText("Up to date")).toBeDefined();
 });
+
+it("reports checking rather than failing before the first state arrives", () => {
+  const refresh = vi.fn();
+  const props = { admin: true, busy: false, refresh, requestFailed: false };
+  const { rerender } = render(<Updates {...props} status={undefined} />);
+  expect(screen.getByText("Checking versions…")).toBeDefined();
+  expect(screen.queryByText("Unable to verify")).toBeNull();
+  expect(
+    (screen.getByRole("button", { name: "Checking…" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  rerender(
+    <Updates {...props} status={{ ...fixture, verified: false }} busy />,
+  );
+  expect(screen.getByText("Checking versions…")).toBeDefined();
+  rerender(<Updates {...props} status={fixture} />);
+  expect(screen.getByText("Up to date")).toBeDefined();
+});
+
+it.each([
+  ["rate_limited", "GitHub rate limit reached."],
+  ["invalid_metadata", "GitHub release metadata did not pass verification."],
+  ["unavailable", "The latest update check could not reach GitHub."],
+] as const)(
+  "reports %s in Settings without a global banner",
+  (failure, message) => {
+    const status = { ...fixture, verified: false, failure };
+    const open = vi.fn();
+    render(
+      <>
+        <Updates
+          admin
+          status={status}
+          busy={false}
+          refresh={open}
+          requestFailed={false}
+        />
+        <UpdateBanner status={status} open={open} />
+      </>,
+    );
+    expect(screen.getByRole("status").textContent).toContain(message);
+    expect(screen.getAllByText("Unable to verify")).toHaveLength(1);
+    expect(screen.queryByText("View updates")).toBeNull();
+  },
+);

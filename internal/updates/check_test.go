@@ -96,8 +96,13 @@ func TestRateLimitAndAsyncCheck(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("check was not started")
 	}
-	if !c.Status().Checking {
-		t.Fatal("status did not report the pending check")
+	pending := c.Status()
+	if !pending.Checking || pending.RetryAt == nil {
+		t.Fatal("status did not report the pending check and its manual cooldown")
+	}
+	next := c.Status()
+	if next.RetryAt == nil || !next.RetryAt.Equal(*pending.RetryAt) {
+		t.Fatal("polling changed the deadline of the same attempt")
 	}
 	c.Start(t.Context()) // coalesced
 	// Let the in-progress attempt complete independently of its initiating request.

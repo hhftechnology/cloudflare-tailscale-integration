@@ -388,6 +388,9 @@ func (s *Server) execute(st *system) {
 				name += fmt.Sprintf(":%d", rt.Port)
 			}
 			record(rt.ID, name, e)
+			if e != nil {
+				s.Runtime.record(x.ID, "route_apply_failed", "error", "Route could not be applied. See Operations for the result.", rt.ID)
+			}
 			j.Done[rt.ID] = e == nil
 		}
 		if s.save(st) != nil {

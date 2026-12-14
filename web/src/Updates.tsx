@@ -17,14 +17,7 @@ function newer(a: string, b: string) {
 }
 export function availability(s: UpdateStatus) {
   if (s.disabled) return "Update checks disabled";
-  if (
-    !s.verified ||
-    !s.latest ||
-    !s.upstream ||
-    !s.lastSuccess ||
-    !(Date.now() - Date.parse(s.lastSuccess) < 13 * 3600000)
-  )
-    return "Unable to verify";
+  if (!s.verified || !s.latest || !s.upstream) return "Unable to verify";
   if (!numeric.test(s.installed.manager)) return "Local development build";
   if (newer(s.latest.manager, s.installed.manager))
     return s.latest.fixes?.length
@@ -190,11 +183,9 @@ export function Updates({
   const [shell, setShell] = useState<"posix" | "kiri">("posix");
   const [copy, setCopy] = useState("");
   const [upgrade, setUpgrade] = useState(false);
-  const title = s
-    ? availability(s)
-    : busy
-      ? "Checking versions…"
-      : "Unable to verify";
+  const checking = busy || !s;
+  const title =
+    !s || (busy && !s.verified) ? "Checking versions…" : availability(s);
   const coolingDown = !!s?.retryAt && Date.parse(s.retryAt) > Date.now();
   const failure = requestFailed
     ? "Could not request an update check."
@@ -222,10 +213,10 @@ export function Updates({
             <Button
               appearance="secondary"
               startIcon={RefreshCw}
-              disabled={busy || coolingDown}
+              disabled={checking || coolingDown}
               onClick={() => void refresh()}
             >
-              {busy ? "Checking…" : "Check for updates"}
+              {checking ? "Checking…" : "Check for updates"}
             </Button>
           )}
         </div>

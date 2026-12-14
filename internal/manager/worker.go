@@ -65,3 +65,11 @@ func (w *remoteWorker) Set(ctx context.Context, x Connector, c Config, restart b
 	}
 	return nil
 }
+
+// WorkerHealth runs only on request; periodic state polls never hit Docker.
+func (r *Runtime) WorkerHealth(ctx context.Context, id string) advanced.Health {
+	if w, ok := r.worker.(*remoteWorker); ok {
+		return w.client.Health(ctx, id)
+	}
+	return advanced.Health{Status: "unavailable"}
+}

@@ -253,6 +253,6 @@ func Serve() error {
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
-	srv := http.Server{Handler: handler(key, a.set), ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
+	srv := http.Server{Handler: handler(key, a.set, a.health), ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
 	return srv.Serve(ln)
 }

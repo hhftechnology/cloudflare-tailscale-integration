@@ -63,6 +63,7 @@ type Checker struct {
 	checking  bool
 	attempted time.Time
 	limited   time.Time
+	retryAt   time.Time
 	status    Status
 	get       func(context.Context, string, any) error
 }
@@ -177,13 +178,13 @@ func (c *Checker) Status() Status {
 	defer c.mu.Unlock()
 	s := c.status
 	s.Checking = c.checking
-	if !c.attempted.IsZero() {
-		retry := maxTime(c.attempted.Add(manualInterval), c.limited).UTC()
-		if time.Now().Before(retry) {
-			s.RetryAt = &retry
-		}
+	now := time.Now()
+	if now.Before(c.retryAt) {
+		retry := c.retryAt
+		s.RetryAt = &retry
 	}
-	if s.LastSuccess == nil || time.Since(*s.LastSuccess) > interval+time.Hour {
+	// Verified includes freshness. Consumers need not use their local clocks.
+	if s.LastSuccess == nil || !now.Before(s.LastSuccess.Add(interval+time.Hour)) {
 		s.Verified = false
 	}
 	return s
@@ -201,6 +202,7 @@ func (c *Checker) begin(ctx context.Context, manual bool) bool {
 	}
 	c.checking = true
 	c.attempted = now
+	c.retryAt = now.Add(manualInterval).UTC()
 	return true
 }
 
@@ -230,6 +232,7 @@ func (c *Checker) check(ctx context.Context) {
 		switch {
 		case errors.As(err, &limited):
 			c.limited = limited.retry
+			c.retryAt = maxTime(c.retryAt, limited.retry).UTC()
 			c.status.Failure = "rate_limited"
 		case errors.Is(err, errMetadata):
 			c.status.Failure = "invalid_metadata"

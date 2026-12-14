@@ -34,6 +34,7 @@ import {
   provider,
   writable,
   type Api,
+  type Connector,
   type Draft,
   type Route,
   type Service,
@@ -42,6 +43,7 @@ import {
   type User,
 } from "./api";
 import { Account, EditUser, SignIn } from "./Account";
+import { AuditHistory } from "./AuditHistory";
 import { InputGroup } from "../yads/components/Input";
 import {
   eligible,
@@ -54,6 +56,7 @@ import { Badge, Banner, Brand, Button, Dialog, Form, Status } from "./ui";
 
 import { Overview, ProjectLinks, Footer } from "./Overview";
 import { Updates, UpdateBanner, useUpdates } from "./Updates";
+import { ConnectorLogs } from "./ConnectorLogs";
 
 export function App() {
   const [session, setSession] = useState<Session>();
@@ -250,6 +253,12 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
       setPending(false);
     }
   }
+  function openLogs(c: Connector, routeId?: string) {
+    void query(async () => {
+      const data = await api.get("/connectors/{id}/logs", c.id);
+      show(c.name + " logs", <ConnectorLogs {...data} routeId={routeId} />);
+    });
+  }
   function confirm(
     title: string,
     message: ReactNode,
@@ -423,7 +432,13 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
         </article>
       );
     }
-    if (page === "Settings") return <Updates {...updates} admin={admin} />;
+    if (page === "Settings")
+      return (
+        <div className="stack">
+          <Updates {...updates} admin={admin} />
+          {admin && <AuditHistory api={api} />}
+        </div>
+      );
     if (page === "Dashboard")
       return (
         <>
@@ -623,20 +638,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
                       appearance="secondary"
                       startIcon={Logs}
                       disabled={pending}
-                      onClick={() =>
-                        query(async () => {
-                          const { logs } = await api.get(
-                            "/connectors/{id}/logs",
-                            c.id,
-                          );
-                          show(
-                            c.name + " logs",
-                            <pre>
-                              {logs?.join("\n") || "No log entries yet."}
-                            </pre>,
-                          );
-                        })
-                      }
+                      onClick={() => openLogs(c)}
                     >
                       Logs
                     </Button>
@@ -742,17 +744,38 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
                   )}
               </div>
               <ul>
-                {op.results?.map((result, i) => (
-                  <li className="row bar" key={i}>
-                    <div>
-                      <strong>{result.name}</strong>
-                      {result.error && (
-                        <p className="problem">{result.error}</p>
-                      )}
-                    </div>
-                    <Status value={result.status} />
-                  </li>
-                ))}
+                {op.results?.map((result, i) => {
+                  const route = state.routes?.find((r) => r.id === result.id);
+                  const connector =
+                    result.status !== "success" && route
+                      ? state.connectors?.find(
+                          (c) => c.id === route.connectorId,
+                        )
+                      : undefined;
+                  return (
+                    <li className="row bar" key={i}>
+                      <div>
+                        <strong>{result.name}</strong>
+                        {result.error && (
+                          <p className="problem">{result.error}</p>
+                        )}
+                      </div>
+                      <div className="line">
+                        <Status value={result.status} />
+                        {connector && (
+                          <Button
+                            appearance="secondary"
+                            startIcon={Logs}
+                            disabled={pending}
+                            onClick={() => openLogs(connector, result.id)}
+                          >
+                            View connector logs
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </article>
           ))}

@@ -231,7 +231,7 @@ func TestInterruptedCreationAndOwnership(t *testing.T) {
 func TestControlBoundary(t *testing.T) {
 	called := 0
 	key := strings.Repeat("x", 40)
-	h := handler(key, func(context.Context, Request) error { called++; return nil })
+	h := handler(key, func(context.Context, Request) error { called++; return nil }, nil)
 	for _, body := range []string{
 		`{"ID":"../host","Operation":"remove"}`,
 		`{"ID":"a","Operation":"exec"}`,
@@ -271,7 +271,7 @@ func TestUnixSocket(t *testing.T) {
 			return nil
 		}
 		return errOwnership
-	})}
+	}, nil)}
 	go srv.Serve(l)
 	defer srv.Close()
 	c := NewClient(path)

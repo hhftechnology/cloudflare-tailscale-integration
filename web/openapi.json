@@ -38,6 +38,32 @@
         }
       }
     },
+    "/audit": {
+      "get": {
+        "description": "Admin-only security audit history.",
+        "parameters": [
+          { "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Most recent audit events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "events": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEvent" } } },
+                  "required": ["events"]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
     "/session": {
       "get": {
         "security": [],
@@ -630,7 +656,11 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "logs": { "type": "array", "items": { "type": "string" } }
+                    "logs": { "type": "array", "items": { "type": "string" } },
+                    "events": { "type": "array", "items": { "$ref": "#/components/schemas/ConnectorEvent" } },
+                    "lastError": { "$ref": "#/components/schemas/ConnectorEvent" },
+                    "tunnelEvents": { "type": "array", "items": { "$ref": "#/components/schemas/ConnectorEvent" } },
+                    "workerHealth": { "$ref": "#/components/schemas/WorkerHealth" }
                   },
                   "required": ["logs"]
                 }
@@ -974,6 +1004,36 @@
       }
     },
     "schemas": {
+      "ConnectorEvent": {
+        "type": "object",
+        "properties": {
+          "at": { "type": "string", "format": "date-time" },
+          "lastAt": { "type": "string", "format": "date-time" },
+          "code": { "type": "string" },
+          "level": { "type": "string" },
+          "message": { "type": "string" },
+          "count": { "type": "integer", "minimum": 1 },
+          "routeId": { "type": "string" }
+        },
+        "required": ["at", "lastAt", "code", "level", "message", "count"]
+      },
+      "WorkerHealth": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["starting", "healthy", "unhealthy", "running", "stopped", "missing", "unavailable"] }
+        },
+        "required": ["status"]
+      },
+      "AuditEvent": {
+        "type": "object",
+        "properties": {
+          "at": { "type": "integer", "description": "Unix timestamp in seconds" },
+          "event": { "type": "string" },
+          "actor": { "type": "string" },
+          "target": { "type": "string" }
+        },
+        "required": ["at", "event"]
+      },
       "Versions": {
         "type": "object",
         "required": ["manager", "cloudflared", "tailscale"],

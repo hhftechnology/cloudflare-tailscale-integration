@@ -199,6 +199,12 @@ test("viewer can read logs, cannot write and loses access on logout", async ({
   await button("Logs").click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
+  await button("Settings").click();
+  await expect(page.getByRole("heading", { name: "Updates" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Account audit history" }),
+  ).toHaveCount(0);
+  expect((await page.request.get("/api/v1/audit")).status()).toBe(403);
   const before = await state(page);
   expect((await post(page, "draft", writable(before))).status()).toBe(403);
   expect((await page.request.get("/api/v1/users")).status()).toBe(403);
@@ -418,9 +424,28 @@ test("blocks a missing key and preserves successful results when the optional ag
     enabled: true,
     authKey: "synthetic",
   });
+  config.routes.push({
+    id: "advanced-fixture-route",
+    connectorId: "agent-test",
+    serviceId: config.services[0]!.id,
+    port: 8080,
+  });
   expect((await post(page, "draft", config)).ok()).toBeTruthy();
   await button("Refresh state").click();
   await reviewAndApply(page, "partial");
+  await button("View connector logs").click();
+  const diagnostic = page.getByRole("dialog");
+  await expect(
+    diagnostic.getByRole("heading", { name: "Last error" }),
+  ).toBeVisible();
+  await expect(
+    diagnostic.getByRole("heading", { name: "Selected route" }),
+  ).toBeVisible();
+  await expect(diagnostic.getByText("Worker health unavailable")).toBeVisible();
+  await diagnostic.screenshot({
+    path: "test-results/connector-diagnostics.png",
+  });
+  await page.keyboard.press("Escape");
   const initial = (await state(page)).operations[0]!;
   await expect(
     page
@@ -555,5 +580,30 @@ test("settings reports update status without modifying the deployment", async ({
     await button("Check for updates").click();
     expect((await check).ok()).toBe(true);
   }
+  await logout(page);
+});
+
+test("an admin sees a bounded anonymous failure in the account audit", async ({
+  page,
+}) => {
+  const { button, fill } = controls(page);
+  const anonymous = "synthetic-audit-user.invalid";
+  await page.goto("/");
+  expect((await page.request.get("/api/v1/audit")).status()).toBe(401);
+  await fill("Username", anonymous);
+  await fill("Password", password + "-wrong");
+  await button("Sign in").click();
+  await expect(page.getByText(/Check your username/)).toBeVisible();
+  await fill("Username", "owner");
+  await fill("Password", password);
+  await button("Sign in").click();
+  await button("Settings").click();
+  const audit = page.getByRole("region", { name: "Account audit history" });
+  await expect(audit.getByText("Failed local sign-in observed")).toHaveCount(1);
+  await expect(audit.getByText(anonymous, { exact: false })).toHaveCount(0);
+  const response = await page.request.get("/api/v1/audit?limit=1");
+  expect(response.ok()).toBeTruthy();
+  expect((await response.json()).events).toHaveLength(1);
+  await audit.screenshot({ path: "test-results/account-audit.png" });
   await logout(page);
 });
