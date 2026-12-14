@@ -4,7 +4,6 @@ on:
     branches: [dev, main]
   push:
     branches: [dev, main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,176 +14,27 @@ concurrency:
 
 env:
   IMAGE: hhftechnology/cloudflare-tailscale-integration
-  BUILDX_NO_DEFAULT_ATTESTATIONS: '0'
 
 jobs:
-  go:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          cache-dependency-path: go.sum
-      - run: |
-          go mod download
-          go mod verify
-          go mod tidy -diff
-          unformatted=$(gofmt -l cmd internal)
-          if [[ -n "$unformatted" ]]; then echo "$unformatted"; exit 1; fi
-          go vet ./...
-          go test -race -timeout=5m -coverprofile=coverage.out ./...
-          node scripts/components.mjs --check
-          node --test scripts/*.test.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: go-coverage
-          path: coverage.out
-  browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.15.0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.22.1
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - working-directory: web
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run check-api
-          pnpm test
-          pnpm exec playwright --version
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: manager
-          load: true
-          tags: cti:check
-          cache-from: type=gha,scope=manager
-          cache-to: type=gha,scope=manager,mode=max
-          provenance: false
-      - run: bash scripts/check-image.sh cti:check --migration
-      - run: bash scripts/check-image.sh cti:check
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: browser-evidence
-          path: web/test-results/*.png
-          if-no-files-found: error
-  images:
-    if: github.ref != 'refs/heads/main'
-    needs: [go, browser]
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: manager
-            suffix: ''
-          - target: agent
-            suffix: '-agent'
-          - target: worker
-            suffix: '-worker'
+  checks:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ github.sha }}
+  dev-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     permissions:
       contents: read
       packages: write
-    env:
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Identify the candidate version
-        id: candidate
-        run: |
-          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
-          import { nextVersion } from "./scripts/release.mjs";
-          import { execFileSync } from "node:child_process";
-          console.log("tag=" + nextVersion(execFileSync("git", ["tag", "--list", "v*"], {encoding:"utf8"}).split("\n")));
-          NODE
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
-        if: matrix.target == 'worker'
-        with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: env.PUBLISH == 'true'
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
-        if: env.PUBLISH == 'true'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          target: ${{ matrix.target }}
-          build-args: |
-            CTI_VERSION=${{ steps.candidate.outputs.tag }}
-            CTI_REVISION=${{ github.sha }}
-          platforms: linux/amd64,linux/arm64
-          outputs: ${{ env.PUBLISH != 'true' && 'type=oci,dest=/tmp/candidate,tar=false' || '' }}
-          push: ${{ env.PUBLISH == 'true' }}
-          provenance: mode=max
-          sbom: true
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          tags: |
-            ${{ env.IMAGE }}:dev-${{ github.sha }}${{ matrix.suffix }}
-            ghcr.io/${{ env.IMAGE }}:dev-${{ github.sha }}${{ matrix.suffix }}
-          cache-from: |
-            type=gha,scope=manager
-            type=gha,scope=multi-${{ matrix.target }}
-          cache-to: type=gha,scope=multi-${{ matrix.target }},mode=max
-      - name: Scan the candidate and record the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          archive=/tmp/candidate
-          if [[ "$PUBLISH" == true ]]; then
-            archive=/tmp/candidate.tar
-            ref="ghcr.io/$IMAGE@$DIGEST"
-            docker pull --platform linux/amd64 "$ref"
-            docker save -o "$archive" "$(docker image inspect --format '{{.Id}}' "$ref")"
-          fi
-          docker run --rm -v "$archive:/candidate.tar:ro" \
-            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-            image --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
-            --exit-code 1 --no-progress --format json > "$TARGET.scan.json"
-          echo "$TARGET $DIGEST" | tee "$TARGET.digest" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: scan-amd64-${{ matrix.target }}
-          path: '*.scan.json'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: env.PUBLISH == 'true'
-        with:
-          name: digest-${{ matrix.target }}
-          path: '*.digest'
-          if-no-files-found: error
+    uses: ./.github/workflows/checks.yml
+    with:
+      revision: ${{ github.sha }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [go, browser]
+    needs: checks
     permissions:
       contents: write
       pull-requests: read
@@ -195,8 +45,8 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     uses: ./.github/workflows/release.yml
   publish-dev:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
-    needs: images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: dev-build
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -224,12 +74,12 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA"
           for component in agent worker manager; do
-            read -r name digest < "$component.digest"
+            read -r name digest version < "$component.digest"
             [[ "$name" == "$component" && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             tag="dev-$component"
             if [[ "$component" = manager ]]; then tag=dev; fi
             for repo in "$IMAGE" "ghcr.io/$IMAGE"; do
               docker buildx imagetools create -t "$repo:$tag" "$repo@$digest"
-              echo "- \`$repo:$tag\` — \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+              echo "- \`$repo:$tag\` ($version) — \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
             done
           done

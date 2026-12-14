@@ -68,6 +68,8 @@ test("CLI merges require dev ancestry, unrelated pushes are ignored", () => {
 test("dev pushes and PR validation never call the release API", () => {
   const fail = () => assert.fail("unexpected command");
   release({ ...env, GITHUB_EVENT_NAME: "pull_request" }, fail);
+  release({ ...env, GITHUB_EVENT_NAME: "workflow_dispatch" }, fail);
+  release({ ...env, GITHUB_EVENT_NAME: "schedule" }, fail);
   release({ ...env, GITHUB_REF: "refs/heads/dev" }, fail);
 });
 function fake(initial = []) {
@@ -140,8 +142,8 @@ test("preserves previous notes and resumes a failed upload", () => {
   assert.deepEqual(calls, ["create", "upload", "edit"]);
 });
 
-function buildFixture(failure) {
-  const { run: base, calls } = fake();
+function buildFixture(failure, tag = "v0.1.0", history = []) {
+  const { run: base, calls } = fake(history);
   const refs = new Map();
   const run = (file, ...args) => {
     if (file === "gh" && args[0] === "api" && args[1].includes("/git/commits/"))
@@ -158,7 +160,12 @@ function buildFixture(failure) {
           failure === "artifact" && part === "worker"
             ? "bad"
             : "sha256:" + "d".repeat(64);
-        writeFileSync(join(dir, part + ".digest"), part + " " + digest);
+        const built =
+          failure === "version" && part === "worker" ? "v0.0.9" : tag;
+        writeFileSync(
+          join(dir, part + ".digest"),
+          [part, digest, built].join(" "),
+        );
       }
       return "";
     }
@@ -191,12 +198,28 @@ test("promotes the dev indexes, preserves rollback and moves latest before publi
   }
   assert.deepEqual(calls, ["create", "upload", "edit"]);
 });
-for (const failure of ["tree", "build", "artifact", "registry"]) {
+test("one component merge advances all three images once, even when retried", () => {
+  const { run, refs, calls } = buildFixture(null, "v0.1.10", [
+    { tag_name: "v0.1.9", body: "Prior notes", published_at: "2026-01-01" },
+  ]);
+  const promote = { ...env, PROMOTE_IMAGES: "true" };
+  assert.match(release(promote, run), /v0\.1\.10$/);
+  assert.match(release(promote, run), /Already published v0\.1\.10/);
+  for (const suffix of ["", "-agent", "-worker"]) {
+    assert.ok(refs.has(repo + ":v0.1.10" + suffix));
+    assert.equal(
+      refs.get(repo + ":latest" + suffix),
+      refs.get(repo + ":v0.1.10" + suffix),
+    );
+  }
+  assert.deepEqual(calls, ["create", "upload", "edit"]);
+});
+for (const failure of ["tree", "build", "artifact", "registry", "version"]) {
   test("blocks publication on invalid " + failure, () => {
     const { run, refs, calls } = buildFixture(failure);
     assert.throws(
       () => release({ ...env, PROMOTE_IMAGES: "true" }, run),
-      /differ|dev image build|Invalid image|Unexpected index/,
+      /differ|dev image build|Invalid image|Unexpected index|version mismatch/,
     );
     assert.ok(!calls.includes("edit"));
     assert.ok(!refs.has(repo + ":latest"));

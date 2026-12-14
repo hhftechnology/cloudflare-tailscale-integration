@@ -90,7 +90,7 @@ function candidates({ repo, head, source, tag, dir }, run) {
     "--json",
     "databaseId,event",
     "--jq",
-    '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId',
+    '[.[] | select(.event == "push")][0].databaseId',
   );
   if (!/^\d+$/.test(id))
     throw Error("Wait for the dev image build to pass, then rerun this job");
@@ -101,7 +101,11 @@ function candidates({ repo, head, source, tag, dir }, run) {
       join(dir, "digest-" + component, component + ".digest"),
       "utf8",
     );
-    const [name, digest] = data.trim().split(" ");
+    const [name, digest, builtVersion] = data.trim().split(" ");
+    if (builtVersion !== tag)
+      throw Error(
+        "Candidate version mismatch. Rebuild dev with current release tags.",
+      );
     if (name !== component || !/^sha256:[a-f0-9]{64}$/.test(digest))
       throw Error("Invalid image digest for " + component);
     const suffix = component === "manager" ? "" : "-" + component;

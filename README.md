@@ -322,7 +322,9 @@ Compose defaults to `latest`. Set `CTI_TAG=v0.1.0` to pin the first release. Use
 
 Developers perform live provider checks before merging. Keep those credentials outside GitHub Actions. Once CI passes, merging `dev` into `main` promotes the same image digests from the successful development build and publishes a [GitHub release](https://github.com/hhftechnology/cloudflare-tailscale-integration/releases) with notes and a cumulative [changelog](CHANGELOG.md). The first release is `v0.1.0`. Each later merge increments the patch number. If the dev build is still running, wait for it to finish and rerun the failed release job.
 
-The [connector updater](.github/workflows/components.yml) checks stable upstream releases every six hours and supports manual runs from `main`. It maintains one draft PR against `dev`, updates the pinned Go sources and checksums, and starts CI on the automation branch. Review security advisories and test the build before merging. Each HHF release includes `release.json` with component versions, commit IDs, verified image digests and recorded fixes.
+The [connector updater](.github/workflows/components.yml) runs on a six-hour schedule. **Check for updates** in Settings reads public release metadata only. No workflow exposes a manual run button. When either or both upstream projects publish a new stable version, the updater maintains one draft PR against `dev` with the updated sources and checksums. It runs tests, browser checks and scans on that commit and reports the result on the PR.
+
+Review the PR and test the resulting `dev` build before merging to `main`. One merge advances the HHF version once, even when both connectors change together. For example, `v0.1.9` advances to `v0.1.10` for the manager, agent and worker. Retrying the same merge keeps its version. A check with no changes publishes nothing. If another release advanced the version during a build, push a fresh `dev` commit before merging so all three images contain the next version. Each release includes `release.json` with component versions, commit IDs, verified image digests and recorded fixes.
 
 ## Develop and test
 
