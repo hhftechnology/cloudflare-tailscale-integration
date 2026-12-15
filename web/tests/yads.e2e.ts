@@ -197,6 +197,29 @@ for (const [width, role] of [
   });
 }
 
+test("mobile sheet stays open on headings and closes on entering desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await stub(page);
+  await page.goto("/#Services");
+  const trigger = mobileTrigger(page);
+  await trigger.click();
+  const sheet = page.getByRole("dialog", { name: "Dashboard", exact: true });
+  await expect(sheet).toBeVisible();
+  await sheet.getByText("Workspace", { exact: true }).click();
+  await expect(sheet).toBeVisible();
+
+  await page.setViewportSize({ width: 768, height: 780 });
+  await expect(sheet).toBeHidden();
+  await navigation(page).getByRole("link", { name: "Connectors" }).click();
+  await expect(heading(page, "Connectors")).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(sheet).toBeHidden();
+  await expect(trigger).toBeVisible();
+});
+
 test("cold state failure presents an inline retry and can recover", async ({
   page,
 }) => {
@@ -227,10 +250,19 @@ test("audit refresh keeps previous rows and keyboard focus while loading", async
   page,
 }) => {
   const refresh = gate<Reply>();
+  const retry = gate<Reply>();
   let calls = 0;
   await stub(page, {
-    audit: () =>
-      ++calls === 1 ? Promise.resolve({ json: auditHistory }) : refresh.promise,
+    audit: () => {
+      switch (++calls) {
+        case 1:
+          return Promise.resolve({ json: auditHistory });
+        case 2:
+          return refresh.promise;
+        default:
+          return retry.promise;
+      }
+    },
   });
   await page.goto("/#Settings");
   const history = page.getByRole("region", { name: "Account audit history" });
@@ -238,23 +270,42 @@ test("audit refresh keeps previous rows and keyboard focus while loading", async
   await expect(row).toBeVisible();
   const prior = await history.boundingBox();
   const button = history.getByRole("button", { name: "Refresh", exact: true });
+  const busyButton = history.getByRole("button", {
+    name: "Refreshing…",
+    exact: true,
+  });
   await button.focus();
   await page.keyboard.press("Enter");
   await expect(
     history.getByText("Refreshing account activity…", { exact: true }),
   ).toBeAttached();
   await expect(row).toBeVisible();
-  await expect(button).toBeFocused();
+  await expect(busyButton).toBeVisible();
+  await expect(busyButton).toBeDisabled();
+  await expect(busyButton).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect(calls).toBe(2);
   const pending = await history.boundingBox();
   expect(Math.abs(pending!.height - prior!.height)).toBeLessThan(2);
   refresh.release({
     json: { error: "Demo audit temporarily unavailable" },
     status: 503,
   });
-  await expect(
-    history.getByText("Demo audit temporarily unavailable"),
-  ).toBeVisible();
+  const error = history.getByText("Demo audit temporarily unavailable");
+  await expect(error).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(button).toBeEnabled();
+  await page.keyboard.press("Enter");
+  await expect(busyButton).toBeVisible();
+  await expect(busyButton).toBeFocused();
+  await expect(error).toBeVisible();
+  await expect(row).toBeVisible();
+
+  retry.release({ json: { events: [] } });
+  await expect(history.getByText("No account events recorded.")).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await expect(button).toBeEnabled();
+  expect(calls).toBe(3);
 });
 
 test("Users distinguishes slow and empty responses from a failed refresh", async ({

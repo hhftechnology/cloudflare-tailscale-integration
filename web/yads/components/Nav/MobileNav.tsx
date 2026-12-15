@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ComponentPropsWithRef, ReactNode } from 'react'
 import { ChevronsUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -7,6 +7,7 @@ import { cn } from '../../lib/cn'
 import { dismissesOverlay } from './dismiss'
 import { findSelected } from './selected'
 import { navLayer, overlayLayer } from '../../lib/layers'
+import { usePhone } from '../../lib/viewport'
 import { AppShellContext } from '../AppShell/context'
 import { Drawer } from '../Drawer'
 import { drawerBackdrop, drawerViewport } from '../Drawer/styles'
@@ -190,6 +191,11 @@ export function MobileNav({
     [onOpenChange, openProp],
   )
 
+  const phone = usePhone()
+  useEffect(() => {
+    if (shell && !phone && open) setOpen(false)
+  }, [shell, phone, open, setOpen])
+
   const barCtx = useMemo<NavContextValue>(
     () => ({ collapsed: false, size: 'default', indent: false }),
     [],
@@ -214,8 +220,7 @@ export function MobileNav({
   const resolvedIcon = sectionIcon ?? selected?.icon
 
   return (
-    // Always `down`: the sheet comes from the bottom at every width, so there
-    // is no `usePhone` here — that hook is for a side that has to flip.
+    // Always `down`: standalone sheets still open from the bottom at every width.
     <Drawer.Root open={open} onOpenChange={setOpen} swipeDirection="down">
       <nav
         className={cn(
@@ -347,6 +352,7 @@ export function MobileNav({
                 {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
                 <div
                   className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
+                  data-nav-overlay=""
                   onClick={(event) => {
                     if (dismissesOverlay(event)) setOpen(false)
                   }}

@@ -14,17 +14,24 @@ import type { LucideIcon } from 'lucide-react'
  * Walks `SideNav.Section`, `SideNav.Group` and fragments alike by recursing
  * through `children`, and stops at the first match.
  */
-export function findSelected(node: ReactNode): { label?: string; icon?: LucideIcon } | null {
-  let found: { label?: string; icon?: LucideIcon } | null = null
-  Children.forEach(node, (child) => {
+type SelectedRow = { identity: string; label?: string; icon?: LucideIcon }
+
+export function findSelected(node: ReactNode, parentKeys: string[] = []): SelectedRow | null {
+  let found: SelectedRow | null = null
+  Children.forEach(node, (child, index) => {
     if (found || !isValidElement(child)) return
     const props = child.props as {
       selected?: boolean
       children?: ReactNode
       startIcon?: LucideIcon
+      href?: string
+      id?: string
     }
+    const key = child.key ?? props.id ?? props.href
+    const keys = [...parentKeys, key === undefined ? `index:${index}` : `key:${key}`]
     if (props.selected === true) {
       found = {
+        identity: JSON.stringify([keys, props.href, props.id]),
         // Only a string is usable as a trigger label; anything richer is the
         // caller's own composition and cannot be flattened honestly.
         label: typeof props.children === 'string' ? props.children : undefined,
@@ -33,7 +40,7 @@ export function findSelected(node: ReactNode): { label?: string; icon?: LucideIc
       return
     }
     if (props.children != null) {
-      const deeper = findSelected(props.children)
+      const deeper = findSelected(props.children, keys)
       if (deeper) found = deeper
     }
   })

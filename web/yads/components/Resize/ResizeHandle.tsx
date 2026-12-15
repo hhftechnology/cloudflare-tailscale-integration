@@ -160,7 +160,7 @@ export function ResizeHandle({
   sized = 'before',
   className,
 }: ResizeHandleProps) {
-  const start = useRef<{ at: number; value: number; unit: number } | null>(null)
+  const start = useRef<{ pointerId: number; at: number; value: number; unit: number } | null>(null)
   const vertical = orientation === 'vertical'
   const after = sized === 'after'
 
@@ -170,8 +170,9 @@ export function ResizeHandle({
 
   function handlePointerDown(event: ReactPointerEvent<HTMLSpanElement>) {
     // Only the primary button, and never a right-click drag.
-    if (event.button !== 0) return
+    if (event.button !== 0 || start.current) return
     start.current = {
+      pointerId: event.pointerId,
       at: vertical ? event.clientX : event.clientY,
       value,
       unit: typeof unit === 'function' ? unit() : unit,
@@ -202,6 +203,7 @@ export function ResizeHandle({
     to render, and the class reads the property back on the next paint.
   */
   function followPointer(event: ReactPointerEvent<HTMLSpanElement>) {
+    if (start.current && start.current.pointerId !== event.pointerId) return
     const rect = event.currentTarget.getBoundingClientRect()
     const along = vertical ? event.clientY - rect.top : event.clientX - rect.left
     const length = vertical ? rect.height : rect.width
@@ -216,16 +218,17 @@ export function ResizeHandle({
 
   function handlePointerMove(event: ReactPointerEvent<HTMLSpanElement>) {
     followPointer(event)
-    if (!start.current) return
-    const travelled = (vertical ? event.clientX : event.clientY) - start.current.at
+    const origin = start.current
+    if (!origin || origin.pointerId !== event.pointerId) return
+    const travelled = (vertical ? event.clientX : event.clientY) - origin.at
     // A block after the handle grows when the handle moves toward the start.
     const signed = after ? -travelled : travelled
-    const next = clamp(start.current.value + signed / start.current.unit)
+    const next = clamp(origin.value + signed / origin.unit)
     if (next !== value) onResize(next)
   }
 
   function handlePointerUp(event: ReactPointerEvent<HTMLSpanElement>) {
-    if (!start.current) return
+    if (start.current?.pointerId !== event.pointerId) return
     start.current = null
     /*
       The browser releases capture on its own at pointerup; this is for a

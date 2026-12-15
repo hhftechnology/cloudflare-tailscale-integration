@@ -22,7 +22,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	l := advanced.Launch{Settings: advanced.Settings{Hostname: "node", AuthKey: "synthetic", SSH: true, ExitNode: true, AcceptRoutes: true, AcceptDNS: true, AdvertiseRoutes: "10.10.0.0/16"}}
-	a := args(l)
+	a := (worker{auth: keyFile}).args(l)
 	for _, flag := range []string{"--ssh=true", "--advertise-exit-node=true", "--accept-dns=true", "--accept-routes=true", "--advertise-routes=10.10.0.0/16", "--auth-key=file:/run/authkey"} {
 		if !slices.Contains(a, flag) {
 			t.Fatal("missing", flag)
@@ -114,20 +114,32 @@ func TestEnrollmentAndStoredIdentity(t *testing.T) {
 		return connected(), nil
 	}
 	w.command = func(ctx context.Context, name string, argv ...string) *exec.Cmd {
-		data, err := os.ReadFile(w.auth)
 		if name != "tailscale" || !slices.Contains(argv, "--login-server=https://control.invalid") {
 			t.Fatalf("invalid invocation: %q %q", name, argv)
 		}
+		var keyArgs []string
+		for _, arg := range argv {
+			if value, found := strings.CutPrefix(arg, "--auth-key="); found {
+				keyArgs = append(keyArgs, value)
+			}
+		}
 		if checkKey {
-			if err != nil || string(data) != launch.AuthKey || !slices.Contains(argv, "--auth-key=file:"+keyFile) {
+			if len(keyArgs) != 1 || keyArgs[0] != "file:"+w.auth {
+				t.Fatal("enrollment did not use the configured key file")
+			}
+			path := strings.TrimPrefix(keyArgs[0], "file:")
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != launch.AuthKey {
 				t.Fatal("enrollment key was not passed through the private file")
 			}
-			info, err := os.Stat(w.auth)
+			info, err := os.Stat(path)
 			if err != nil || info.Mode().Perm() != 0600 {
 				t.Fatal("key file is not private")
 			}
-		} else if !errors.Is(err, os.ErrNotExist) || slices.Contains(argv, "--auth-key=file:"+keyFile) {
-			t.Fatal("enrolled identity was given a fresh key")
+		} else {
+			if _, err := os.Stat(w.auth); !errors.Is(err, os.ErrNotExist) || len(keyArgs) != 0 {
+				t.Fatal("enrolled identity was given a fresh key")
+			}
 		}
 		return exec.CommandContext(ctx, "true")
 	}

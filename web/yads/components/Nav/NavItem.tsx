@@ -44,7 +44,7 @@ import { navItem, type NavItemSize } from './styles'
  * is. The name is the harder problem of the two: axe fails an unlabelled
  * control, and every story in this repo is an axe run. So a collapsed item
  * takes its `children` as both the accessible name and the tooltip text when
- * they are a string, and falls back to `aria-label` when they are not.
+ * they are a string. Rich labels remain visually hidden for assistive technology.
  *
  * **The new indicator is folded in rather than exported.** Figma drew it as its
  * own `Status` component and now exposes it as the `New Indicator` boolean, but
@@ -171,17 +171,20 @@ export function NavItem({
 
   const hasStart = startIcon !== undefined || start !== undefined || newIndicator
 
+  const disabledLink = disabled && (isLink || render !== undefined)
   const element = useRender({
-    render,
+    render: disabled ? undefined : render,
     ref: ref as Ref<HTMLElement>,
     /*
       A disabled link is not a link. `<a>` has no disabled attribute and
       `pointer-events-none` alone would leave it in the tab order, so a disabled
       link becomes a `<span>`. ClickableCard's answer, and Link's before it.
     */
-    defaultTagName: isLink ? (disabled ? 'span' : 'a') : 'button',
+    defaultTagName: disabledLink ? 'span' : isLink ? 'a' : 'button',
     props: {
-      ...props,
+      ...(disabled
+        ? Object.fromEntries(Object.entries(props).filter(([key]) => !key.startsWith('on')))
+        : props),
       className: cn(
         // Derived, not passed: an item with no visible label is a 40x40 square
         // wherever it is — the collapsed rail, the toggle in an expanded rail's
@@ -193,14 +196,17 @@ export function NavItem({
       ),
       href: disabled ? undefined : href,
       // Not `submit`, which is what a bare <button> in a form defaults to.
-      type: isLink ? undefined : 'button',
-      disabled: isLink ? undefined : disabled || undefined,
+      type: isLink || disabledLink ? undefined : 'button',
+      disabled: disabledLink || isLink ? undefined : disabled || undefined,
+      'data-nav-item': '',
+      'data-disabled': disabled ? '' : undefined,
+      ...(disabled ? { tabIndex: -1, contentEditable: false } : {}),
       /*
         On the <span> path there is no native attribute to carry it, and
         opacity-40 puts the label below 4.5:1 — axe only exempts an inactive
         control by finding a disabled or aria-disabled ancestor.
       */
-      'aria-disabled': isLink && disabled ? true : undefined,
+      ...(disabledLink ? { 'aria-disabled': true } : {}),
       /*
         `page`, not `true`: this is the navigation entry for the current page,
         which is the case the value exists for.
@@ -241,6 +247,8 @@ export function NavItem({
             // two-line row breaks the rhythm of the stack. px-1 is Figma's
             // spacing/1, which it sets on both sides of the label frame.
             <span className="min-w-0 flex-1 truncate px-1">{children}</span>
+          ) : labelled && !accessibleName ? (
+            <span className="sr-only">{children}</span>
           ) : null}
           {end !== undefined && !ctx.collapsed ? (
             <span className="flex shrink-0 items-center gap-1">{end}</span>

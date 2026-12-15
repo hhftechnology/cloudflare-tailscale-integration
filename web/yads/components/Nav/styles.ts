@@ -157,8 +157,8 @@ export const navSheet = () =>
     'border-t-0',
     // padding [12, 12, 32, 12]: spacing/3 around, and spacing/8 at the bottom,
     // which is the home-indicator safe area rather than a visual decision —
-    // Figma's number, over Drawer's `env(safe-area-inset-bottom)`.
-    'px-3 pt-3 pb-8',
+    // at least Figma's spacing, growing for a larger device inset.
+    'px-3 pt-3 pb-[max(calc(var(--spacing)*8),env(safe-area-inset-bottom,0px))]',
   )
 
 export type NavItemVariants = VariantProps<typeof navItem>

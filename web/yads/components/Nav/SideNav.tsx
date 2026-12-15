@@ -167,11 +167,12 @@ export function SideNav({
   floating: floatingProp,
   resizable = false,
   width: widthProp,
-  defaultWidth = SIDE_NAV_WIDTH,
+  defaultWidth,
   onWidthChange,
   minWidth = SIDE_NAV_MIN_WIDTH,
   maxWidth = SIDE_NAV_MAX_WIDTH,
   className,
+  style,
   ...props
 }: SideNavProps) {
   const shell = useContext(AppShellContext)
@@ -193,18 +194,18 @@ export function SideNav({
   )
   const toggle = useCallback(() => setCollapsed(!collapsed), [collapsed, setCollapsed])
 
+  // Only a rail somebody can resize, or has sized, carries the variable; every
+  // other rail renders exactly the `w-56` it always did.
+  const sized = resizable || widthProp !== undefined || defaultWidth !== undefined
   const clampWidth = (next: number) => Math.max(minWidth, Math.min(maxWidth, next))
-  const [uncontrolledWidth, setUncontrolledWidth] = useState(defaultWidth)
-  const width = clampWidth(widthProp ?? uncontrolledWidth)
+  const [uncontrolledWidth, setUncontrolledWidth] = useState(defaultWidth ?? SIDE_NAV_WIDTH)
+  const width = sized ? clampWidth(widthProp ?? uncontrolledWidth) : SIDE_NAV_WIDTH
   const setWidth = (next: number) => {
     if (widthProp === undefined) setUncontrolledWidth(next)
     onWidthChange?.(next)
   }
   // A pointer drag is in flight: the width transition is off for its length.
   const [resizing, setResizing] = useState(false)
-  // Only a rail somebody can resize, or has sized, carries the variable; every
-  // other rail renders exactly the `w-56` it always did.
-  const sized = resizable || widthProp !== undefined
 
   const ctx = useMemo<NavContextValue>(
     () => ({ collapsed, size: 'default', indent: false, width }),
@@ -226,7 +227,9 @@ export function SideNav({
         resizable && 'relative',
         className,
       )}
-      style={sized ? ({ '--side-nav-width': `${width}px` } as CSSProperties) : undefined}
+      style={
+        sized ? ({ ...style, '--side-nav-width': `${width}px` } as CSSProperties) : style
+      }
       // The marker an `AppShell` hides below 768 when it also holds a
       // `MobileNav`. Only a marker: the breakpoint and the rule are the shell's.
       data-wide-nav=""
@@ -483,11 +486,12 @@ function SideNavGroup({
     changes after mount is ignored by Base UI, which is why this cannot be
     left to the caller without making the group fully controlled.
   */
-  const holdsSelected = useMemo(() => findSelected(children) !== null, [children])
+  const selectedId = useMemo(() => findSelected(children)?.identity ?? null, [children])
+  const holdsSelected = selectedId !== null
   const [innerOpen, setInnerOpen] = useState(defaultOpen ?? holdsSelected)
-  const [heldSelected, setHeldSelected] = useState(holdsSelected)
-  if (holdsSelected !== heldSelected) {
-    setHeldSelected(holdsSelected)
+  const [heldSelectedId, setHeldSelectedId] = useState(selectedId)
+  if (selectedId !== heldSelectedId) {
+    setHeldSelectedId(selectedId)
     if (holdsSelected) setInnerOpen(true)
   }
   const handleOpenChange = useCallback(
@@ -587,6 +591,7 @@ function SideNavGroup({
             {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
             <div
               className="flex flex-col"
+              data-nav-overlay=""
               onClick={(event) => {
                 if (dismissesOverlay(event)) setFlyoutOpen(false)
               }}

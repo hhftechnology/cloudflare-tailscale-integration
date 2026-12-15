@@ -65,12 +65,14 @@ func TestReleaseAssetMustMatchPublishedVersionAndDigests(t *testing.T) {
 				if strings.HasSuffix(url, "release.json") {
 					d := "sha256:" + strings.Repeat("a", 64)
 					v := out.(*Versions)
-					*v = Versions{Manager: "1.0.0", Cloudflared: "1.0.0", Tailscale: "1.0.0", Revision: strings.Repeat("a", 40), Digests: map[string]string{"agent": d, "manager": d}}
+					*v = Versions{Manager: "1.0.0", Cloudflared: "1.0.0", Tailscale: "1.0.0", Revision: strings.Repeat("a", 40), Digests: map[string]string{"agent": d, "manager": d, "worker": d}}
 					switch mode {
 					case "missing":
 						return errors.New("missing release asset")
 					case "mismatch":
 						v.Manager = "1.9.0"
+					case "no-worker":
+						delete(v.Digests, "worker")
 					}
 					return nil
 				}

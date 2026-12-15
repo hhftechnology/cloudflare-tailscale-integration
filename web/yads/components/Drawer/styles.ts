@@ -124,7 +124,7 @@ export const drawerPopup = tv({
         'data-nested-drawer-open:h-(--drawer-frontmost-height,var(--drawer-height))',
         'pb-[env(safe-area-inset-bottom,0px)]',
         'rounded-t-container-outer border-t border-surface-border shadow-high-top',
-        'translate-y-[calc(var(--drawer-swipe-movement-y,0px)-var(--drawer-stack))]',
+        'translate-y-[calc(var(--drawer-snap-point-offset,0px)+var(--drawer-swipe-movement-y,0px)-var(--drawer-stack))]',
         'data-[starting-style]:translate-y-full data-[ending-style]:translate-y-full',
         'after:inset-x-0 after:top-full after:h-12',
       ],

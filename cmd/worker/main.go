@@ -85,7 +85,7 @@ func (w worker) execute(ctx context.Context, options []string, stderr io.Writer)
 	return 0
 }
 
-func args(l advanced.Launch) []string {
+func (w worker) args(l advanced.Launch) []string {
 	a := []string{"--socket=" + socket, "up", "--reset", "--timeout=40s", "--hostname=" + l.Hostname,
 		fmt.Sprintf("--ssh=%t", l.SSH), fmt.Sprintf("--accept-routes=%t", l.AcceptRoutes),
 		fmt.Sprintf("--accept-dns=%t", l.AcceptDNS), fmt.Sprintf("--advertise-exit-node=%t", l.ExitNode),
@@ -94,7 +94,7 @@ func args(l advanced.Launch) []string {
 		a = append(a, "--login-server="+l.ControlURL)
 	}
 	if l.AuthKey != "" {
-		a = append(a, "--auth-key=file:"+keyFile)
+		a = append(a, "--auth-key=file:"+w.auth)
 	}
 	return a
 }
@@ -122,7 +122,7 @@ func (w worker) enroll(ctx context.Context, l advanced.Launch) error {
 		}
 		defer os.Remove(w.auth)
 	}
-	if err := w.command(ctx, "tailscale", args(l)...).Run(); err != nil {
+	if err := w.command(ctx, "tailscale", w.args(l)...).Run(); err != nil {
 		return err
 	}
 	st, err := w.status(ctx)

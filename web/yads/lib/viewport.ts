@@ -10,7 +10,7 @@ const QUERY = '(width < 48rem)'
 let list: MediaQueryList | null = null
 
 function media() {
-  if (typeof window === 'undefined') return null
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
   return (list ??= window.matchMedia(QUERY))
 }
 

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"encoding/base32"
 	"fmt"
 	"net/http"
@@ -96,14 +97,29 @@ func TestAccountWriteTransactions(t *testing.T) {
 	b.request("users", change, 200)
 
 	reset := map[string]string{"role": "admin", "id": admin.ID, "password": "new-fixture-password"}
+	storedHash := func() []byte {
+		t.Helper()
+		var hash []byte
+		if err := b.db.QueryRow("SELECT password FROM auth_users WHERE id=?", admin.ID).Scan(&hash); err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
 	for _, q := range []string{
 		"CREATE TRIGGER unavailable BEFORE UPDATE ON auth_users BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END",
 		"CREATE TRIGGER unavailable BEFORE DELETE ON auth_sessions BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END",
 	} {
+		before := storedHash()
 		b.execSQL(q)
 		b.request("users", reset, 503)
 		b.execSQL("DROP TRIGGER unavailable")
-		b.request("session", nil, 200)
+		if !bytes.Equal(before, storedHash()) {
+			t.Error("failed password reset changed the stored password hash")
+		}
+		s := read[session](t, b.request("session", nil, 200))
+		if s.User == nil || s.User.ID != admin.ID {
+			t.Error("failed password reset did not preserve the administrator session")
+		}
 	}
 	b.execSQL("CREATE TRIGGER unavailable BEFORE DELETE ON auth_sessions BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END")
 	b.request("logout", struct{}{}, 503)

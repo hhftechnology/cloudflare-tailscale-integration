@@ -53,6 +53,8 @@ export function AuditHistory({ api }: { api: Api }) {
     };
   }, [api, reload]);
 
+  const refreshing = busy && (events !== undefined || error !== "");
+
   return (
     <section className="panel" aria-labelledby="account-audit-title">
       <div className="panel-head stack">
@@ -68,7 +70,7 @@ export function AuditHistory({ api }: { api: Api }) {
               setReload((value) => value + 1);
             }}
           >
-            Refresh
+            {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
         <p className="subtle">
@@ -76,7 +78,7 @@ export function AuditHistory({ api }: { api: Api }) {
           anonymous entry per five-minute window for the past 24 hours.
         </p>
       </div>
-      {busy && (events || error) && (
+      {refreshing && (
         <span className="sr-only" role="status">
           Refreshing account activity…
         </span>
