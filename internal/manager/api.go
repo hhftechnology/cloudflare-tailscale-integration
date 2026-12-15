@@ -27,6 +27,7 @@ type Server struct {
 	Runtime *Runtime
 	*store
 	key        []byte
+	provider   func(Connector) tunnelProvider
 	edit       sync.RWMutex
 	controls   sync.Map
 	pauseWrite sync.Mutex

@@ -14,6 +14,10 @@ import {
   History,
   type LucideIcon,
 } from "lucide-react";
+import { NavItem } from "../yads/components/Nav/NavItem";
+import { Heading } from "../yads/components/Text";
+import { cn } from "../yads/lib/cn";
+import { focusRing } from "../yads/lib/focus";
 import type { State } from "./api";
 import { Brand, Status } from "./ui";
 import { version } from "../package.json";
@@ -26,14 +30,31 @@ const links = [
   ["Community forum", "https://forum.hhf.technology", MessagesSquare],
 ] as const;
 
-export function ProjectLinks({ sidebar = false }: { sidebar?: boolean }) {
+export function ProjectLinks({ navigation = false }: { navigation?: boolean }) {
+  if (navigation)
+    return links.map(([label, href, Icon]) => (
+      <NavItem
+        key={href}
+        href={href}
+        render={<a target="_blank" rel="noopener noreferrer" />}
+        startIcon={Icon}
+        end={<ArrowUpRight size={14} aria-hidden />}
+      >
+        {label}
+      </NavItem>
+    ));
   return (
     <div className="project-links">
-      {links.map(([label, href, Icon]) => (
-        <a key={label} href={href} target="_blank" rel="noopener noreferrer">
-          {sidebar && <Icon size={16} />}
+      {links.map(([label, href]) => (
+        <a
+          key={href}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn("rounded-xs", focusRing)}
+        >
           {label}
-          <ArrowUpRight size={14} />
+          <ArrowUpRight size={14} aria-hidden />
         </a>
       ))}
     </div>
@@ -41,11 +62,14 @@ export function ProjectLinks({ sidebar = false }: { sidebar?: boolean }) {
 }
 export function Footer() {
   return (
-    <footer className="panel summary">
-      <h2 className="line">
+    <section
+      className="panel summary project-footer"
+      aria-labelledby="project-title"
+    >
+      <Heading level={2} size="lg" className="line" id="project-title">
         <Info size={16} />
         Project
-      </h2>
+      </Heading>
       <div className="bar">
         <div className="line">
           <Brand />
@@ -55,7 +79,7 @@ export function Footer() {
         </div>
         <ProjectLinks />
       </div>
-    </footer>
+    </section>
   );
 }
 
@@ -90,7 +114,7 @@ function HealthCard({
       <div className="bar">
         <strong>{label}</strong>
         <button
-          className="jump"
+          className={cn("jump rounded-xs", focusRing)}
           aria-label={"Explore " + label}
           onClick={explore}
         >
@@ -155,11 +179,14 @@ export function Overview({
     action: string,
   ) => (
     <div className="bar">
-      <h2 className="line">
+      <Heading level={2} size="lg" className="line">
         <Icon size={16} />
         {label}
-      </h2>
-      <button className="jump" onClick={() => navigate(view)}>
+      </Heading>
+      <button
+        className={cn("jump rounded-xs", focusRing)}
+        onClick={() => navigate(view)}
+      >
         {action}
       </button>
     </div>
@@ -229,10 +256,10 @@ export function Overview({
         )}
       </section>
       <section className="panel summary">
-        <h2 className="line">
+        <Heading level={2} size="lg" className="line">
           <Network size={16} />
           Connection health
-        </h2>
+        </Heading>
         <div className="metrics">
           <HealthCard
             label="Cloudflare tunnels"

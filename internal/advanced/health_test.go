@@ -47,3 +47,36 @@ func TestWorkerHealthRequiresAgentAuthAndExactOwnership(t *testing.T) {
 		t.Fatalf("read health without ownership: status %d", w.Code)
 	}
 }
+
+func TestAgentHealthUsesContainerState(t *testing.T) {
+	a, simulator := fixture(t)
+	q := Request{"owned", Run, &Settings{Hostname: "owned", AuthKey: testKey}}
+	if err := a.set(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.load(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := simulator.containers[r.Container]
+	for _, tc := range []struct {
+		running      bool
+		health, want string
+	}{
+		{false, "", "stopped"},
+		{true, "", "running"},
+		{true, "starting", "starting"},
+		{true, "unhealthy", "unhealthy"},
+		{true, "unknown", "unavailable"},
+	} {
+		c.State.Running, c.State.Health.Status = tc.running, tc.health
+		got, err := a.health(t.Context(), q.ID)
+		if err != nil || got.Status != tc.want {
+			t.Fatalf("got %+v, %v; want %s", got, err, tc.want)
+		}
+	}
+	delete(simulator.containers, r.Container)
+	if got, err := a.health(t.Context(), q.ID); err != nil || got.Status != "missing" {
+		t.Fatalf("missing container: %+v, %v", got, err)
+	}
+}
