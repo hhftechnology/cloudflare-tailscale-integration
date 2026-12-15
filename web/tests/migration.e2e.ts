@@ -24,7 +24,7 @@ if (process.env.E2E_MIGRATION === "1") {
     await page.getByLabel("Setup token", { exact: true }).fill(token);
     await click("Create admin");
     await expect(page.getByText("Migration required")).toBeVisible();
-    await click("Services");
+    await page.getByRole("link", { name: "Services", exact: true }).click();
     await expect(page.getByRole("button", { name: "Add service" })).toHaveCount(
       0,
     );
@@ -39,7 +39,7 @@ if (process.env.E2E_MIGRATION === "1") {
     await click("Apply changes");
     await expect.poll(async () => (await state()).version).toBe(1);
     await page.reload();
-    await click("Services");
+    await page.getByRole("link", { name: "Services", exact: true }).click();
     await expect(page.getByText("Migration required")).toHaveCount(0);
     expect((await state()).connectors[0]?.enabled).toBe(false);
     await expect(

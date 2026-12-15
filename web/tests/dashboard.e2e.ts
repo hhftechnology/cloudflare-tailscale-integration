@@ -29,25 +29,26 @@ test.beforeEach(async ({ page, baseURL }) => {
 function controls(page: Page) {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  const link = (name: string) => page.getByRole("link", { name, exact: true });
   const fill = (name: string, value: string) =>
     page.getByLabel(name, { exact: true }).fill(value);
-  return { button, fill };
+  return { button, fill, link };
 }
 async function login(page: Page, name = "owner") {
-  const { button, fill } = controls(page);
+  const { button, fill, link } = controls(page);
   await page.goto("/");
   await fill("Username", name);
   await fill("Password", password);
   await button("Sign in").click();
-  await button("Services").click();
+  await link("Services").click();
   await expect(
     page.getByRole("heading", { name: "Services", exact: true }),
   ).toBeVisible();
-  return { button, fill };
+  return { button, fill, link };
 }
 async function logout(page: Page) {
   const { button } = controls(page);
-  await button("Account").click();
+  await page.getByRole("button", { name: /Account/ }).click();
   await button("Sign out").click();
   await expect(button("Sign in")).toBeVisible();
   expect((await page.request.get("/api/v1/state")).status()).toBe(401);
@@ -100,7 +101,7 @@ async function reviewAndApply(page: Page, expected: "success" | "partial") {
 test("local setup, draft, review, apply and user provisioning", async ({
   page,
 }) => {
-  const { button, fill } = controls(page);
+  const { button, fill, link } = controls(page);
   if (!token) throw new Error("Missing setup token");
   await page.goto("/");
   await expect(
@@ -110,7 +111,7 @@ test("local setup, draft, review, apply and user provisioning", async ({
   await fill("Password", password);
   await fill("Setup token", token);
   await button("Create admin").click();
-  await button("Services").click();
+  await link("Services").click();
   await button("Add service").click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -148,7 +149,7 @@ test("local setup, draft, review, apply and user provisioning", async ({
   await expect(page.getByText("Success", { exact: true }).first()).toBeVisible({
     timeout: 30000,
   });
-  await button("Services").click();
+  await link("Services").click();
   await expect(
     page.getByText(hostname + ":" + port, { exact: true }),
   ).toBeVisible();
@@ -166,11 +167,11 @@ test("local setup, draft, review, apply and user provisioning", async ({
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(320);
-  await button("Light theme").click();
+  await page.getByRole("button", { name: /Light (mode|theme)/ }).click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await button("Dark theme").click();
+  await page.getByRole("button", { name: /Dark (mode|theme)/ }).click();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await button("Users").click();
+  await link("Users").click();
   for (const name of ["viewer", "operator"]) {
     await button("Add user").click();
     await fill("Username", name);
@@ -190,16 +191,16 @@ test("local setup, draft, review, apply and user provisioning", async ({
 test("viewer can read logs, cannot write and loses access on logout", async ({
   page,
 }) => {
-  const { button } = await login(page, "viewer");
+  const { button, link } = await login(page, "viewer");
   await expect(button("Add route")).toHaveCount(0);
-  await expect(button("Users")).toHaveCount(0);
-  await button("Connectors").click();
+  await expect(link("Users")).toHaveCount(0);
+  await link("Connectors").click();
   await expect(button("Logs")).toBeVisible();
   await expect(button("Restart")).toHaveCount(0);
   await button("Logs").click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
-  await button("Settings").click();
+  await link("Settings").click();
   await expect(page.getByRole("heading", { name: "Updates" })).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Account audit history" }),
@@ -215,7 +216,7 @@ test("viewer can read logs, cannot write and loses access on logout", async ({
 test("operator can discard a changed private port but cannot change the destination", async ({
   page,
 }) => {
-  const { button, fill } = await login(page, "operator");
+  const { button, fill, link } = await login(page, "operator");
   await expect(button("Add route")).toBeVisible();
   await expect(button("Add service")).toHaveCount(0);
   const before = await state(page);
@@ -244,7 +245,7 @@ test("operator can discard a changed private port but cannot change the destinat
     target: "http://otherapp:8081",
   };
   expect((await post(page, "draft", denied)).status()).toBe(403);
-  await button("Connectors").click();
+  await link("Connectors").click();
   await expect(button("Restart")).toBeVisible();
   await expect(button("Stop")).toHaveCount(0);
   await logout(page);
@@ -255,8 +256,8 @@ test("an account edit revokes a second browser session", async ({
   browser,
   baseURL,
 }) => {
-  const { button } = await login(page);
-  await button("Users").click();
+  const { button, link } = await login(page);
+  await link("Users").click();
   const other = await browser.newContext({ baseURL, serviceWorkers: "block" });
   try {
     await other.route("**/*", (route) =>
@@ -277,7 +278,7 @@ test("an account edit revokes a second browser session", async ({
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await controls.button("Refresh state").click();
     await expect(controls.button("Sign in")).toBeVisible();
-    await expect(controls.button("Services")).toHaveCount(0);
+    await expect(controls.link("Services")).toHaveCount(0);
   } finally {
     await other.close();
   }
@@ -287,7 +288,7 @@ test("an account edit revokes a second browser session", async ({
 test("configured services share private identities and stay searchable on mobile", async ({
   page,
 }) => {
-  const { button } = await login(page);
+  const { button, link } = await login(page);
   const config = writable(await state(page));
   // These local fixtures are saved, reviewed and applied by the real manager.
   // Disabled identities ensure the targets never receive traffic.
@@ -328,7 +329,7 @@ test("configured services share private identities and stay searchable on mobile
   expect((await post(page, "draft", config)).ok()).toBeTruthy();
   await page.reload();
   await reviewAndApply(page, "success");
-  await button("Services").click();
+  await link("Services").click();
   await page.reload();
   await expect(
     page.getByText("4 services · 5 routes · 3 connectors"),
@@ -343,23 +344,25 @@ test("configured services share private identities and stay searchable on mobile
   const addRect = await button("Add service").boundingBox();
   expect(Math.abs(searchRect!.y - addRect!.y)).toBeLessThan(8);
   await page.screenshot({ path: "test-results/services.png", fullPage: true });
-  await button("Dashboard").click();
+  await link("Dashboard").click();
   await expect(
     page.getByRole("heading", { name: "Connection health" }),
   ).toBeVisible();
   await expect(
     page
-      .getByRole("contentinfo")
+      .getByRole("region", { name: "Project", exact: true })
       .getByRole("link", { name: "Source on GitHub" }),
   ).toHaveAttribute(
     "href",
     "https://github.com/hhftechnology/cloudflare-tailscale-integration",
   );
-  await expect(page.getByRole("contentinfo")).toContainText(
+  await expect(
+    page.getByRole("region", { name: "Project", exact: true }),
+  ).toContainText(
     process.env.CTI_EXPECT_VERSION || /^.*v\d+\.\d+\.\d+(?:-dev)?/s,
   );
-  await button("Collapse sidebar").click();
-  await button("Expand sidebar").click();
+  await button("Collapse").click();
+  await button("Expand").click();
   await page.setViewportSize({ width: 1440, height: 1200 });
   await page.screenshot({ path: "test-results/dashboard.png", fullPage: true });
   expect(
@@ -384,7 +387,7 @@ test("configured services share private identities and stay searchable on mobile
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(320);
-  await button("Light theme").click();
+  await page.getByRole("button", { name: /Light (mode|theme)/ }).click();
   await button("Edit route home:2283").click();
   await expect(
     page.getByLabel("Private TCP port", { exact: true }),
@@ -396,15 +399,15 @@ test("configured services share private identities and stay searchable on mobile
     .toBe(true);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await button("Dark theme").click();
+  await page.getByRole("button", { name: /Dark (mode|theme)/ }).click();
   await logout(page);
 });
 
 test("blocks a missing key and preserves successful results when the optional agent is absent", async ({
   page,
 }) => {
-  const { button, fill } = await login(page);
-  await button("Connectors").click();
+  const { button, fill, link } = await login(page);
+  await link("Connectors").click();
   await button("Add connector").click();
   await fill("Connector name", "Unenrolled");
   await fill("Node hostname", "missing-key");
@@ -470,7 +473,7 @@ test("blocks a missing key and preserves successful results when the optional ag
   expect(latest.results.filter((r) => r.status === "success")).toEqual(
     successes,
   );
-  await button("Connectors").click();
+  await link("Connectors").click();
   await button("Remove Unenrolled").click();
   await button("Remove from draft").click();
   // Removal must stay outstanding until the agent confirms it. A disconnected
@@ -492,8 +495,8 @@ test("blocks a missing key and preserves successful results when the optional ag
 test("settings reports update status without modifying the deployment", async ({
   page,
 }) => {
-  const { button } = await login(page);
-  await button("Settings").click();
+  const { button, link } = await login(page);
+  await link("Settings").click();
   await expect(
     page.getByRole("heading", { name: "Updates", exact: true }),
   ).toBeVisible();
@@ -568,7 +571,7 @@ test("settings reports update status without modifying the deployment", async ({
       latest: { ...installed, manager: "0.1.1" },
     };
     await button("Check for updates").click();
-    await button("Dashboard").click();
+    await link("Dashboard").click();
     await expect(page.getByText("Update available")).toBeVisible();
     await button("View updates").click();
     await expect(button("Copy commands")).toBeVisible();
@@ -586,7 +589,7 @@ test("settings reports update status without modifying the deployment", async ({
 test("an admin sees a bounded anonymous failure in the account audit", async ({
   page,
 }) => {
-  const { button, fill } = controls(page);
+  const { button, fill, link } = controls(page);
   const anonymous = "synthetic-audit-user.invalid";
   await page.goto("/");
   expect((await page.request.get("/api/v1/audit")).status()).toBe(401);
@@ -597,7 +600,7 @@ test("an admin sees a bounded anonymous failure in the account audit", async ({
   await fill("Username", "owner");
   await fill("Password", password);
   await button("Sign in").click();
-  await button("Settings").click();
+  await link("Settings").click();
   const audit = page.getByRole("region", { name: "Account audit history" });
   await expect(audit.getByText("Failed local sign-in observed")).toHaveCount(1);
   await expect(audit.getByText(anonymous, { exact: false })).toHaveCount(0);
