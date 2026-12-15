@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   LayoutDashboard,
-  PanelLeft,
   Boxes,
   Cable,
   Cloud,
@@ -44,6 +43,8 @@ import {
 } from "./api";
 import { Account, EditUser, SignIn } from "./Account";
 import { AuditHistory } from "./AuditHistory";
+import { ConfigurationLoading, LoadingRows } from "./Loading";
+import { Skeleton } from "../yads/components/Skeleton";
 import { InputGroup } from "../yads/components/Input";
 import {
   eligible,
@@ -52,11 +53,20 @@ import {
   RouteEditor,
 } from "./editors";
 import { endpoint, ImportTunnel, Review } from "./Review";
-import { Badge, Banner, Brand, Button, Dialog, Form, Status } from "./ui";
+import { Badge, Banner, Button, Dialog, Form, Status } from "./ui";
 
 import { Overview, ProjectLinks, Footer } from "./Overview";
 import { Updates, UpdateBanner, useUpdates } from "./Updates";
 import { ConnectorLogs } from "./ConnectorLogs";
+
+import { AppShell } from "../yads/components/AppShell/AppShell";
+import { MobileNav } from "../yads/components/Nav/MobileNav";
+import { SideNav } from "../yads/components/Nav/SideNav";
+import { NavItem } from "../yads/components/Nav/NavItem";
+import { TopBar } from "../yads/components/TopBar/TopBar";
+import { Heading, Text } from "../yads/components/Text";
+import { cn } from "../yads/lib/cn";
+import { focusRing } from "../yads/lib/focus";
 
 export function App() {
   const [session, setSession] = useState<Session>();
@@ -86,8 +96,18 @@ export function App() {
     );
   if (!session)
     return (
-      <main className="gate" role="status">
-        Connecting to the manager…
+      <main className="gate">
+        <span className="sr-only" role="status">
+          Connecting to the manager…
+        </span>
+        <div className="login stack" aria-busy="true">
+          <Skeleton.Text size="lg" className="max-w-44" />
+          <Skeleton.Text className="max-w-24" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton.Text className="max-w-24" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
       </main>
     );
   if (!session.user) return <SignIn session={session} done={setSession} />;
@@ -167,18 +187,25 @@ function EditButtons({
 
 export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
   const [state, setState] = useState<State>();
-  const [users, setUsers] = useState<User[]>([]);
-  const [page, setPage] = useState<Page>(() => {
-    const current = location.hash.slice(1) as Page;
-    return Object.hasOwn(tabs, current) &&
-      (current !== "Users" || user.role === "admin")
-      ? current
+  const [users, setUsers] = useState<User[]>();
+  const [usersError, setUsersError] = useState("");
+  const [hash, setHash] = useState(() => location.hash);
+  const candidate = hash.slice(1) as Page;
+  const page =
+    Object.hasOwn(tabs, candidate) &&
+    (candidate !== "Users" || user.role === "admin")
+      ? candidate
       : "Dashboard";
-  });
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
-    history.replaceState(null, "", "#" + page);
-  }, [page]);
+    const sync = () => setHash(location.hash);
+    window.addEventListener("hashchange", sync);
+    window.addEventListener("popstate", sync);
+    return () => {
+      window.removeEventListener("hashchange", sync);
+      window.removeEventListener("popstate", sync);
+    };
+  }, []);
   const [modal, setModal] = useState<Modal>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false),
@@ -189,6 +216,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
     () => localStorage.getItem("theme") !== "light",
   );
   const generation = useRef(0);
+  const main = useRef<HTMLElement>(null);
   const admin = user.role === "admin",
     edit = admin || user.role === "operator";
   const updates = useUpdates(api, state?.updates);
@@ -200,19 +228,31 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
   }, [dark]);
   async function refresh() {
     const stamp = ++generation.current;
-    try {
-      const [s, list] = await Promise.all([
-        api.get("/state"),
-        page === "Users" && admin ? api.get("/users") : undefined,
-      ]);
-      if (stamp !== generation.current) return;
-      setState(s);
-      if (list) setUsers(list.users ?? []);
-      setError("");
-    } catch (e) {
-      if (stamp === generation.current) setError(errorText(e));
-    }
+    const apply = (update: () => void) => {
+      if (stamp === generation.current) update();
+    };
+    await Promise.all([
+      api.get("/state").then(
+        (value) =>
+          apply(() => {
+            setState(value);
+            setError("");
+          }),
+        (error: unknown) => apply(() => setError(errorText(error))),
+      ),
+      page === "Users" && admin
+        ? api.get("/users").then(
+            ({ users }) =>
+              apply(() => {
+                setUsers(users ?? []);
+                setUsersError("");
+              }),
+            (error: unknown) => apply(() => setUsersError(errorText(error))),
+          )
+        : undefined,
+    ]);
   }
+
   useEffect(() => {
     if (modal || pending) return;
     void refresh();
@@ -227,8 +267,14 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
       generation.current++;
     };
   }, [page, modal, api, pending]);
+  useEffect(() => {
+    setSearch("");
+    if (main.current) main.current.scrollTop = 0;
+  }, [page]);
   function navigate(target: Page) {
-    setPage(target);
+    const next = "#" + target;
+    if (location.hash !== next) history.pushState(null, "", next);
+    setHash(next);
     setSearch("");
   }
   const close = () => setModal(undefined);
@@ -236,7 +282,7 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
     close();
     setActiveView(false);
     setSearch("");
-    if (target) setPage(target);
+    if (target) navigate(target);
   }
   function show(title: string, content: ReactNode) {
     setModal({ title, content });
@@ -342,7 +388,8 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
               </span>
             </div>
           </div>
-          <div>
+          <div className="route-endpoint">
+            <span className="route-field-name subtle">Endpoint</span>
             <code>{name}</code>
             {r.error && <p className="problem">{r.error}</p>}
           </div>
@@ -799,114 +846,163 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
             Add user
           </Button>
         </div>
-        <ul className="panel">
-          {users.map((u) => (
-            <li className="bar row" key={u.id}>
-              <div>
-                <h2>{u.username}</h2>
-                <p className="subtle">
-                  {u.oidc
-                    ? "OpenID Connect"
-                    : u.totp
-                      ? "Local · Two-step verification"
-                      : "Local"}
-                </p>
-              </div>
-              <div className="line">
-                <Badge color={u.role === "pending" ? "amber" : "neutral"}>
-                  {u.role}
-                </Badge>
-                <Button appearance="secondary" onClick={() => editUser(u)}>
-                  Edit user
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
+        {usersError && (
+          <Banner
+            type="danger"
+            title={
+              users ? "Showing previously loaded users" : "Could not load users"
+            }
+            action={<Button onClick={() => void refresh()}>Retry users</Button>}
+          >
+            {usersError}
+          </Banner>
+        )}
+        {!users && !usersError && (
+          <div className="panel">
+            <LoadingRows label="Loading users…" />
+          </div>
+        )}
+        {users?.length === 0 && (
+          <p className="panel panel-head">No users found.</p>
+        )}
+        {!!users?.length && (
+          <ul className="panel">
+            {users.map((u) => (
+              <li className="bar row" key={u.id}>
+                <div>
+                  <h2>{u.username}</h2>
+                  <p className="subtle">
+                    {u.oidc
+                      ? "OpenID Connect"
+                      : u.totp
+                        ? "Local · Two-step verification"
+                        : "Local"}
+                  </p>
+                </div>
+                <div className="line">
+                  <Badge color={u.role === "pending" ? "amber" : "neutral"}>
+                    {u.role}
+                  </Badge>
+                  <Button appearance="secondary" onClick={() => editUser(u)}>
+                    Edit user
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </>
     );
   }
+  const logo = (
+    <img
+      className="size-full object-contain"
+      width="40"
+      height="40"
+      src="/favicon.svg"
+      alt="HHF Technology"
+    />
+  );
+  const themeLabel = dark ? "Light theme" : "Dark theme";
+  const navItems = (showIcons: boolean) => (
+    <SideNav.Section header="Workspace">
+      {(Object.keys(tabs) as Page[])
+        .filter((name) => admin || name !== "Users")
+        .map((name) => (
+          <NavItem
+            key={name}
+            href={"#" + name}
+            selected={page === name}
+            startIcon={showIcons ? tabs[name] : undefined}
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              )
+                return;
+              event.preventDefault();
+              navigate(name);
+            }}
+          >
+            {name}
+          </NavItem>
+        ))}
+    </SideNav.Section>
+  );
+
   return (
     <>
-      <div className={collapsed ? "shell collapsed" : "shell"}>
-        <aside>
-          <div className="bar rail-head">
-            <Brand />
-            <Button
-              className="rail-toggle"
-              appearance="ghost"
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              startIcon={PanelLeft}
-              onClick={() => setCollapsed(!collapsed)}
-            />
-          </div>
-          <nav aria-label="Dashboard">
-            {(Object.keys(tabs) as Page[]).map(
-              (name) =>
-                (admin || name !== "Users") && (
-                  <button
-                    key={name}
-                    aria-label={name}
-                    title={name}
-                    aria-current={page === name ? "page" : undefined}
-                    onClick={() => navigate(name)}
-                  >
-                    {(() => {
-                      const Icon = tabs[name];
-                      return <Icon size={16} />;
-                    })()}
-                    <span>{name}</span>
-                  </button>
-                ),
-            )}
-          </nav>
-          <div className="rail-bottom">
-            <p className="subtle">Project</p>
-            <ProjectLinks sidebar />
-          </div>
-          <button
-            className="mode"
-            aria-label={dark ? "Light theme" : "Dark theme"}
-            onClick={() => setDark(!dark)}
-          >
-            {dark ? <Sun size={16} /> : <Moon size={16} />}
-            <span>{dark ? "Light mode" : "Dark mode"}</span>
-          </button>
-        </aside>
-        <div className="workspace">
-          <header className="bar">
-            <h1>{page}</h1>
-            <div className="line tight tools">
-              <Button
-                appearance="ghost"
-                aria-label="Refresh state"
-                startIcon={RefreshCw}
-                onClick={() => void refresh()}
-              />
+      <AppShell>
+        <SideNav
+          aria-label="Dashboard"
+          collapsed={collapsed}
+          onCollapsedChange={setCollapsed}
+          logo={logo}
+          top={
+            collapsed ? undefined : (
+              <Text size="sm" className="px-2">
+                Tunnel Manager
+              </Text>
+            )
+          }
+          bottom={
+            collapsed ? undefined : (
+              <SideNav.Section header="Project">
+                <ProjectLinks navigation />
+              </SideNav.Section>
+            )
+          }
+        >
+          {navItems(collapsed)}
+        </SideNav>
+        <AppShell.Page>
+          <TopBar
+            start={
+              <Heading level={1} size="xl">
+                {page}
+              </Heading>
+            }
+            end={
+              <div className="flex min-w-0 items-center gap-1">
+                <Button
+                  appearance="ghost"
+                  aria-label={themeLabel}
+                  startIcon={dark ? Sun : Moon}
+                  onClick={() => setDark(!dark)}
+                />
+                <Button
+                  appearance="ghost"
+                  aria-label="Refresh state"
+                  startIcon={RefreshCw}
+                  onClick={() => void refresh()}
+                />
 
-              <Button
-                aria-label="Account"
-                appearance="secondary"
-                startIcon={UserRound}
-                onClick={() =>
-                  show(
-                    "Account",
-                    <Account
-                      api={api}
-                      user={user}
-                      logout={logout}
-                      enrolled={enrolled}
-                      close={close}
-                    />,
-                  )
-                }
-              >
-                <span className="username">{user.username}</span>
-              </Button>
-            </div>
-          </header>
-          <main className="stack">
+                <Button
+                  aria-label="Account"
+                  appearance="secondary"
+                  startIcon={UserRound}
+                  onClick={() =>
+                    show(
+                      "Account",
+                      <Account
+                        api={api}
+                        user={user}
+                        logout={logout}
+                        enrolled={enrolled}
+                        close={close}
+                      />,
+                    )
+                  }
+                >
+                  <span className="max-sm:hidden">Account</span>
+                </Button>
+              </div>
+            }
+          />
+          <AppShell.Content ref={main}>
             {state?.migrationRequired && (
               <Banner type="warning" title="Migration required">
                 {draft
@@ -916,6 +1012,10 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
                     : "An administrator must import the old configuration before you can edit routes."}{" "}
                 <a
                   href="https://github.com/hhftechnology/cloudflare-tailscale-integration/blob/main/MIGRATION.md"
+                  className={cn(
+                    "rounded-xs underline underline-offset-2",
+                    focusRing,
+                  )}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -926,9 +1026,15 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
             {error && (
               <Banner
                 type="danger"
-                title={error}
-                onDismiss={() => setError("")}
-              />
+                title={
+                  state
+                    ? "Showing previously loaded configuration"
+                    : "Could not load configuration"
+                }
+                action={<Button onClick={() => void refresh()}>Retry</Button>}
+              >
+                {error}
+              </Banner>
             )}
             {actionError && (
               <Banner
@@ -1001,13 +1107,21 @@ export function Dashboard({ api, user, logout, enrolled }: DashboardProps) {
                 </div>
               </div>
             )}
-            {config && state
-              ? content(config, state)
-              : !error && <p role="status">Loading configuration…</p>}
-          </main>
-          <Footer />
-        </div>
-      </div>
+            <div className="stack route-enter" key={page}>
+              {config && state
+                ? content(config, state)
+                : !error && <ConfigurationLoading page={page} />}
+            </div>
+            <Footer />
+          </AppShell.Content>
+        </AppShell.Page>
+        <MobileNav aria-label="Dashboard" logo={logo} sectionIcon={tabs[page]}>
+          {navItems(false)}
+          <SideNav.Section header="Project">
+            <ProjectLinks navigation />
+          </SideNav.Section>
+        </MobileNav>
+      </AppShell>
       {modal && (
         <Dialog
           open

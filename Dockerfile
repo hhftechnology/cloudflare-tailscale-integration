@@ -54,11 +54,11 @@ RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build 
 
 FROM go-deps AS tailscale
 WORKDIR /build
-RUN cp -R /go/pkg/mod/tailscale.com@v1.106.5/. . && \
+RUN cp -R /go/pkg/mod/tailscale.com@v1.106.6/. . && \
     go mod edit -require=golang.org/x/net@v0.64.0 && go mod download golang.org/x/net
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=mod -trimpath \
-    -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.5-cti -X tailscale.com/version.shortStamp=1.106.5" \
+    -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.6-cti -X tailscale.com/version.shortStamp=1.106.6" \
     -o /out/ ./cmd/tailscale ./cmd/tailscaled
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS worker

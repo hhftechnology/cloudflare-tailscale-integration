@@ -1,3 +1,5 @@
+import { cn } from "../yads/lib/cn";
+import { focusRing } from "../yads/lib/focus";
 import { useEffect, useState } from "react";
 import { Copy, RefreshCw, ArrowUpRight } from "lucide-react";
 import { Banner, Button, Choice } from "./ui";
@@ -87,7 +89,11 @@ export function UpdateBanner({
       {title.includes("available") && (
         <span>HHF Tunnel Manager v{status.latest?.manager} · </span>
       )}
-      <button type="button" className="jump" onClick={open}>
+      <button
+        type="button"
+        className={cn("jump rounded-xs", focusRing)}
+        onClick={open}
+      >
         View updates
       </button>
     </Banner>
@@ -267,7 +273,7 @@ export function Updates({
         )}
         {trusted && s?.latest?.fixes?.map((f) => <p key={f}>{f}</p>)}
         <a
-          className="jump line"
+          className={cn("jump line rounded-xs", focusRing)}
           target="_blank"
           rel="noopener noreferrer"
           href={source + "/releases" + (trusted ? "/tag/" + target : "")}
@@ -297,7 +303,7 @@ export function Updates({
           <p>
             Running the old shell container?{" "}
             <a
-              className="jump"
+              className={cn("jump rounded-xs", focusRing)}
               href={source + "/blob/main/MIGRATION.md"}
               target="_blank"
               rel="noopener noreferrer"

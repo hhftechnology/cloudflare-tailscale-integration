@@ -1,3 +1,5 @@
+import { cn } from "../yads/lib/cn";
+import { focusRing } from "../yads/lib/focus";
 import { useState } from "react";
 import { KeyRound, LogOut } from "lucide-react";
 import { client, type Session, type User, type Api } from "./api";
@@ -77,7 +79,12 @@ export function SignIn({
           )}
         </Form>
         {!setup && session.oidc && (
-          <a href="/api/v1/oidc/login">Sign in with OpenID Connect</a>
+          <a
+            href="/api/v1/oidc/login"
+            className={cn("rounded-xs underline underline-offset-2", focusRing)}
+          >
+            Sign in with OpenID Connect
+          </a>
         )}
       </div>
     </main>
