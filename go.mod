@@ -7,7 +7,7 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/oauth2 v0.38.0
 	modernc.org/sqlite v1.64.0
-	tailscale.com v1.106.5
+	tailscale.com v1.106.6
 )
 
 require (
