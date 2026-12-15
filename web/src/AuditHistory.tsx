@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { errorText, type Api } from "./api";
 import { Banner, Button } from "./ui";
+import { LoadingRows } from "./Loading";
 
 type AuditEvent = {
   at: number;
@@ -9,11 +10,6 @@ type AuditEvent = {
   actor?: string;
   target?: string;
 };
-type Result =
-  | { status: "loading" }
-  | { status: "ready"; events: AuditEvent[] }
-  | { status: "error"; message: string };
-
 const eventNames: Record<string, string> = {
   "login-failed": "Failed local sign-in observed",
   login: "Signed in",
@@ -33,16 +29,23 @@ function eventName(event: string) {
 }
 
 export function AuditHistory({ api }: { api: Api }) {
-  const [result, setResult] = useState<Result>({ status: "loading" });
+  const [events, setEvents] = useState<AuditEvent[]>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let current = true;
     api.get("/audit").then(
       ({ events }) => {
-        if (current) setResult({ status: "ready", events });
+        if (!current) return;
+        setEvents(events ?? []);
+        setError("");
+        setBusy(false);
       },
       (error: unknown) => {
-        if (current) setResult({ status: "error", message: errorText(error) });
+        if (!current) return;
+        setError(errorText(error));
+        setBusy(false);
       },
     );
     return () => {
@@ -58,9 +61,10 @@ export function AuditHistory({ api }: { api: Api }) {
           <Button
             appearance="secondary"
             startIcon={RefreshCw}
-            disabled={result.status === "loading"}
+            aria-disabled={busy}
             onClick={() => {
-              setResult({ status: "loading" });
+              if (busy) return;
+              setBusy(true);
               setReload((value) => value + 1);
             }}
           >
@@ -72,20 +76,32 @@ export function AuditHistory({ api }: { api: Api }) {
           anonymous entry per five-minute window for the past 24 hours.
         </p>
       </div>
-      {result.status === "loading" && (
-        <p className="row" role="status">
-          Loading account activity…
-        </p>
+      {busy && (events || error) && (
+        <span className="sr-only" role="status">
+          Refreshing account activity…
+        </span>
       )}
-      {result.status === "error" && (
+      {busy && !events && !error && (
+        <LoadingRows label="Loading account activity…" />
+      )}
+      {error && (
         <div className="row">
-          <Banner type="danger" title={result.message} />
+          <Banner
+            type="danger"
+            title={
+              events
+                ? "Showing previously loaded account activity"
+                : "Could not load account activity"
+            }
+          >
+            {error}
+          </Banner>
         </div>
       )}
-      {result.status === "ready" &&
-        (result.events.length ? (
+      {events &&
+        (events.length ? (
           <ul aria-label="Recent account events">
-            {result.events.map(({ at, event, actor, target }, index) => {
+            {events.map(({ at, event, actor, target }, index) => {
               const time = new Date(at * 1000);
               return (
                 <li className="row stack" key={index}>
