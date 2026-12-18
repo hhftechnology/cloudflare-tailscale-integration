@@ -130,6 +130,14 @@ jobs:
           tags: cti-worker:check
           cache-from: type=gha,scope=multi-worker
           provenance: false
+      - name: Verify worker firewall backends on the native runner
+        run: |
+          docker run --rm --network none --entrypoint /bin/sh cti-worker:check -ec '
+            for tool in iptables ip6tables; do
+              "$tool" -V | grep -F "(nf_tables)"
+              "$tool-legacy" -V | grep -F "(legacy)"
+            done
+          '
       - name: Reconcile real worker containers on an isolated network
         run: |
           test -c /dev/net/tun || sudo modprobe tun

@@ -68,13 +68,14 @@ RUN sed -i 's/=.*//' /etc/apk/world && \
     apk add --no-cache ca-certificates iptables iproute2 iputils && \
     adduser -D -u 1000 -h /home/cti -s /bin/sh cti
 # Wolfi ships both backends in iptables. Keep the previous nft default for IPv4 and IPv6.
+# Check links only here. Even iptables -V opens a netlink socket unsupported by QEMU.
 RUN set -eu; \
     for tool in iptables ip6tables; do \
         for suffix in "" -save -restore; do \
             ln -sf "$tool-nft$suffix" "/usr/bin/$tool$suffix"; \
+            test -x "/usr/bin/$tool$suffix"; \
+            test -x "/usr/bin/$tool-legacy$suffix"; \
         done; \
-        "$tool" -V | grep -F '(nf_tables)'; \
-        "$tool-legacy" -V; \
     done
 COPY --from=tailscale /out/ /usr/local/bin/
 COPY --from=build-worker /out/worker /worker
