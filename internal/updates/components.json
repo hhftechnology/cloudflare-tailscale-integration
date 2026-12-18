@@ -1,5 +1,5 @@
 {
-  "cloudflared": "2026.12.0",
-  "tailscale": "1.106.6",
+  "cloudflared": "2026.12.2",
+  "tailscale": "1.106.7",
   "fixes": []
 }

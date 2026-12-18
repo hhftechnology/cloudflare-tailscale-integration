@@ -42,29 +42,41 @@ RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build 
 # the manager. Keep upstream module replacements and verify source checksums.
 FROM toolchain AS cloudflared
 WORKDIR /build
-RUN module=github.com/cloudflare/cloudflared@v0.0.0-20261203143229-735442ba3f83 && \
+RUN module=github.com/cloudflare/cloudflared@v0.0.0-20261217131526-73fc76dfd2d2 && \
     go mod download -json "$module" > /tmp/module.json && \
-    grep -F '"Sum": "h1:1ojo/d+djMF6rMaJvJFR6rpZbnGS8MRihi2AAlvjwUU="' /tmp/module.json && \
+    grep -F '"Sum": "h1:thGZtiNYO3cHuArLgXUHHot1sWSNfbk7zbH04BDFR9c="' /tmp/module.json && \
     cp -R "/go/pkg/mod/$module/." . && \
     go mod edit -require=golang.org/x/net@v0.64.0 && go mod download golang.org/x/net
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=mod -trimpath \
-    -ldflags="-s -w -X main.Version=2026.12.0-cti -X main.BuildTime=2026-12-03" \
+    -ldflags="-s -w -X main.Version=2026.12.2-cti -X main.BuildTime=2026-12-17" \
     -o /usr/local/bin/cloudflared ./cmd/cloudflared
 
 FROM go-deps AS tailscale
 WORKDIR /build
-RUN cp -R /go/pkg/mod/tailscale.com@v1.106.6/. . && \
+RUN cp -R /go/pkg/mod/tailscale.com@v1.106.7/. . && \
     go mod edit -require=golang.org/x/net@v0.64.0 && go mod download golang.org/x/net
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build -mod=mod -trimpath \
-    -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.6-cti -X tailscale.com/version.shortStamp=1.106.6" \
+    -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.7-cti -X tailscale.com/version.shortStamp=1.106.7" \
     -o /out/ ./cmd/tailscale ./cmd/tailscaled
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS worker
-RUN apk upgrade --no-cache && \
-    apk add --no-cache ca-certificates iptables ip6tables iproute2 iptables-legacy iputils && \
+FROM cgr.dev/chainguard/wolfi-base@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2 AS worker
+# Wolfi pins individual packages in world. Allow security updates from its signed repository.
+RUN sed -i 's/=.*//' /etc/apk/world && \
+    apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates iptables iproute2 iputils && \
     adduser -D -u 1000 -h /home/cti -s /bin/sh cti
+# Wolfi ships both backends in iptables. Keep the previous nft default for IPv4 and IPv6.
+# Check links only here. Even iptables -V opens a netlink socket unsupported by QEMU.
+RUN set -eu; \
+    for tool in iptables ip6tables; do \
+        for suffix in "" -save -restore; do \
+            ln -sf "$tool-nft$suffix" "/usr/bin/$tool$suffix"; \
+            test -x "/usr/bin/$tool$suffix"; \
+            test -x "/usr/bin/$tool-legacy$suffix"; \
+        done; \
+    done
 COPY --from=tailscale /out/ /usr/local/bin/
 COPY --from=build-worker /out/worker /worker
 ENV HOME=/tmp
