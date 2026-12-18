@@ -125,6 +125,7 @@ jobs:
         with:
           context: .
           target: worker
+          no-cache-filters: worker
           load: true
           tags: cti-worker:check
           cache-from: type=gha,scope=multi-worker
@@ -186,6 +187,7 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
+          no-cache-filters: ${{ matrix.target == 'worker' && 'worker' || '' }}
           build-args: |
             CTI_VERSION=${{ steps.candidate.outputs.tag }}
             CTI_REVISION=${{ inputs.revision }}
@@ -211,12 +213,10 @@ jobs:
           VERSION: ${{ steps.candidate.outputs.tag }}
         run: |
           set -euo pipefail
-          archive=/tmp/candidate
-          if [[ "$PUBLISH" == true ]]; then
-            archive=/tmp/candidate.tar
-            ref="ghcr.io/$IMAGE@$DIGEST"
-            docker pull --platform linux/amd64 "$ref"
-            docker save -o "$archive" "$(docker image inspect --format '{{.Id}}' "$ref")"
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          layout=/tmp/candidate
+          if [[ "$PUBLISH" != true ]]; then
+            cp "$layout/index.json" "$layout/original-index.json"
           fi
           scanner=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
           db=$(mktemp -d)
@@ -231,14 +231,28 @@ jobs:
             sleep 5
           done
           test "$ready" = true
-          docker run --rm -v "$archive:/candidate.tar:ro" -v "$db:/cache" "$scanner" \
-            image --cache-dir /cache --skip-db-update --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
-            --exit-code 1 --no-progress --format json > "$TARGET.scan.json"
+          failed=0
+          for arch in amd64 arm64; do
+            if [[ "$PUBLISH" == true ]]; then
+              archive="/tmp/candidate-$arch.tar"
+              ref="ghcr.io/$IMAGE@$DIGEST"
+              docker pull --platform "linux/$arch" "$ref"
+              docker save --platform "linux/$arch" -o "$archive" "$ref"
+            else
+              archive="$layout"
+              # Trivy reads the first OCI image. Give it exactly one matching manifest.
+              bash scripts/select-oci-platform.sh "$layout" "$arch"
+            fi
+            docker run --rm -v "$archive:/candidate.tar:ro" -v "$db:/cache" "$scanner" \
+              image --cache-dir /cache --skip-db-update --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
+              --exit-code 1 --no-progress --format json > "$TARGET-$arch.scan.json" || failed=1
+          done
+          test "$failed" = 0
           echo "$TARGET $DIGEST $VERSION" | tee "$TARGET.digest" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: scan-amd64-${{ matrix.target }}
+          name: scans-${{ matrix.target }}
           path: '*.scan.json'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: env.PUBLISH == 'true'
