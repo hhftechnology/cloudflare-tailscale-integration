@@ -61,10 +61,21 @@ RUN --mount=type=cache,target=/root/.cache/go-build GOARCH=$TARGETARCH go build 
     -ldflags="-s -w -X tailscale.com/version.longStamp=1.106.7-cti -X tailscale.com/version.shortStamp=1.106.7" \
     -o /out/ ./cmd/tailscale ./cmd/tailscaled
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS worker
-RUN apk upgrade --no-cache && \
-    apk add --no-cache ca-certificates iptables ip6tables iproute2 iptables-legacy iputils && \
+FROM cgr.dev/chainguard/wolfi-base@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2 AS worker
+# Wolfi pins individual packages in world. Allow security updates from its signed repository.
+RUN sed -i 's/=.*//' /etc/apk/world && \
+    apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates iptables iproute2 iputils && \
     adduser -D -u 1000 -h /home/cti -s /bin/sh cti
+# Wolfi ships both backends in iptables. Keep the previous nft default for IPv4 and IPv6.
+RUN set -eu; \
+    for tool in iptables ip6tables; do \
+        for suffix in "" -save -restore; do \
+            ln -sf "$tool-nft$suffix" "/usr/bin/$tool$suffix"; \
+        done; \
+        "$tool" -V | grep -F '(nf_tables)'; \
+        "$tool-legacy" -V; \
+    done
 COPY --from=tailscale /out/ /usr/local/bin/
 COPY --from=build-worker /out/worker /worker
 ENV HOME=/tmp

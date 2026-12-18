@@ -240,9 +240,18 @@ jobs:
               # Trivy reads the first OCI image. Give it exactly one matching manifest.
               bash scripts/select-oci-platform.sh "$layout" "$arch" "$DIGEST"
             fi
-            docker run --rm -v "$archive:/candidate.tar:ro" -v "$db:/cache" "$scanner" \
+            report="$TARGET-$arch.scan.json"
+            if ! docker run --rm -v "$archive:/candidate.tar:ro" -v "$db:/cache" "$scanner" \
               image --cache-dir /cache --skip-db-update --input /candidate.tar --scanners vuln --severity HIGH,CRITICAL,UNKNOWN \
-              --exit-code 1 --no-progress --format json > "$TARGET-$arch.scan.json" || failed=1
+              --exit-code 1 --no-progress --format json > "$report"; then
+              failed=1
+              echo "::error::Trivy failed for $TARGET on linux/$arch"
+              jq -r '.Results[]?.Vulnerabilities[]? | [.VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$report" || true
+            fi
+            if ! jq -e --arg arch "$arch" '.Metadata.ImageConfig.architecture == $arch and (.Results | length > 0)' "$report" >/dev/null; then
+              failed=1
+              echo "::error::Missing or mismatched Trivy results for $TARGET on linux/$arch"
+            fi
           done
           test "$failed" = 0
           echo "$TARGET $DIGEST $VERSION" | tee "$TARGET.digest" >> "$GITHUB_STEP_SUMMARY"
